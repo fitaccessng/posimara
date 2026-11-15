@@ -8853,8 +8853,8 @@ app.use((error, req, res, next) => {
 });
 
 if (require.main === module) {
-  app.listen(PORT, () => {
-    console.log(`POS.IMARA backend listening on http://localhost:${PORT}`);
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`POS.IMARA backend listening on port ${PORT}`);
   });
 }
 
