@@ -44,6 +44,7 @@ if (process.env.INTEGRATION_ENCRYPTION_KEY
 }
 const WEBHOOK_MAX_AGE_SECONDS = 5 * 60;
 const API_KEY_PREFIX = 'pim_live_';
+const BULK_PRODUCTS_JSON_LIMIT = '16mb';
 const INTEGRATION_TIMEOUT_MS = 8000;
 const INTEGRATION_MAX_ATTEMPTS = 8;
 const INTEGRATION_RETRY_BASE_MS = 30 * 1000;
@@ -2558,8 +2559,13 @@ app.use(cors({
   },
   credentials: true,
 }));
+const bulkProductsJsonParser = express.json({ limit: BULK_PRODUCTS_JSON_LIMIT });
 app.use(express.json({
   limit: '2mb',
+  type(req) {
+    if (req.method === 'POST' && req.path === '/api/products/bulk') return false;
+    return req.is('application/json');
+  },
   verify(req, res, buffer) {
     req.rawBody = Buffer.from(buffer);
   },
@@ -4223,12 +4229,28 @@ app.get('/api/checkout/branches', authRequired, requirePermission('orders.create
   });
 });
 
-app.post('/api/products', authRequired, requirePermission('products.manage'), (req, res) => {
-  // Keep the established camelCase contract while accepting the equivalent
-  // snake_case and common catalog form field names used by existing clients.
-  const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-    ? { ...req.body }
-    : {};
+const productCreateSchema = z.object({
+  name: z.string().trim().min(2).max(200),
+  description: z.string().default(''),
+  sku: z.string().default(''),
+  barcode: z.string().default(''),
+  category: z.string().default('General'),
+  image: z.string().optional(),
+  sellingPrice: z.number().finite().min(0).max(1000000000),
+  costPrice: z.number().finite().min(0).max(1000000000),
+  quantity: z.number().int().min(0).max(1000000000),
+  minStock: z.number().int().min(0).max(1000000000).optional(),
+});
+const bulkProductCreateSchema = productCreateSchema.extend({
+  image: z.string().url('Image must be a valid HTTP or HTTPS URL.')
+    .refine((value) => ['http:', 'https:'].includes(new URL(value).protocol), {
+      message: 'Image URL must use http or https.',
+    })
+    .optional(),
+});
+
+function normalizeProductCreateBody(value) {
+  const body = value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {};
   const aliases = {
     sellingPrice: ['selling_price', 'price'],
     costPrice: ['cost_price', 'cost'],
@@ -4245,20 +4267,179 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
       if (Number.isFinite(numericValue)) body[field] = numericValue;
     }
   }
-  const schema = z.object({
-    name: z.string().trim().min(2).max(200),
-    description: z.string().default(''),
-    sku: z.string().default(''),
-    barcode: z.string().default(''),
-    category: z.string().default('General'),
-    image: z.string().optional(),
-    sellingPrice: z.number().finite().min(0).max(1000000000),
-    costPrice: z.number().finite().min(0).max(1000000000),
-    quantity: z.number().int().min(0).max(1000000000),
-    minStock: z.number().int().min(0).max(1000000000).optional(),
-  });
+  return body;
+}
 
-  const parsed = schema.safeParse(body);
+app.post('/api/products/bulk', authRequired, requirePermission('products.manage'), bulkProductsJsonParser, (req, res) => {
+  const products = req.body?.products;
+  if (!Array.isArray(products)) {
+    return res.status(400).json({
+      message: 'Invalid products payload',
+      errors: [{ row: null, message: 'Products must be an array.' }],
+    });
+  }
+  if (products.length > 500) {
+    return res.status(400).json({
+      message: 'Too many products',
+      errors: [{ row: null, message: 'A maximum of 500 products can be imported at once.' }],
+    });
+  }
+  if (products.length === 0) {
+    return res.status(400).json({
+      message: 'Invalid products payload',
+      errors: [{ row: null, message: 'At least one product is required.' }],
+    });
+  }
+
+  const parsedRows = products.map((input, index) => {
+    const parsed = bulkProductCreateSchema.safeParse(normalizeProductCreateBody(input));
+    if (parsed.success) return { row: index + 1, product: parsed.data };
+    return {
+      row: index + 1,
+      errors: parsed.error.issues.map((issue) => ({
+        row: index + 1,
+        message: `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
+      })),
+    };
+  });
+  const errors = parsedRows.flatMap((row) => row.errors || []);
+  if (errors.length) {
+    return res.status(400).json({ message: 'One or more products are invalid.', errors });
+  }
+
+  const businessId = fromBusiness(req);
+  let defaultMinStock;
+  try {
+    defaultMinStock = getBusinessSetting(
+      businessId, 'workspace', workspaceSettingsSchema, DEFAULT_WORKSPACE_SETTINGS,
+    ).defaultMinStock;
+  } catch (error) {
+    return res.status(409).json({ code: 'INVALID_WORKSPACE_SETTINGS', message: error.message });
+  }
+  const existingProducts = db.prepare(
+    'SELECT sku, barcode FROM products WHERE business_id = ?',
+  ).all(businessId);
+  const usedSkus = new Set(existingProducts.map(({ sku }) => String(sku || '').toLowerCase()).filter(Boolean));
+  const usedBarcodes = new Set(existingProducts.map(({ barcode }) => String(barcode || '')).filter(Boolean));
+  const batchSkus = new Set();
+  const batchBarcodes = new Set();
+  const productsToCreate = parsedRows.map(({ row, product }) => ({
+    row,
+    ...product,
+    minStock: product.minStock ?? defaultMinStock,
+  }));
+  for (const product of productsToCreate) {
+    if (product.sku) {
+      const normalizedSku = product.sku.toLowerCase();
+      if (usedSkus.has(normalizedSku) || batchSkus.has(normalizedSku)) {
+        errors.push({
+          row: product.row,
+          message: `SKU "${product.sku}" is already assigned to another product.`,
+        });
+      } else {
+        batchSkus.add(normalizedSku);
+      }
+    }
+    if (product.barcode) {
+      if (usedBarcodes.has(product.barcode) || batchBarcodes.has(product.barcode)) {
+        errors.push({
+          row: product.row,
+          message: `Barcode "${product.barcode}" is already assigned to another product.`,
+        });
+      } else {
+        batchBarcodes.add(product.barcode);
+      }
+    }
+  }
+  if (errors.length) {
+    return res.status(400).json({ message: 'One or more products conflict with existing products.', errors });
+  }
+
+  const skuSet = new Set([...usedSkus, ...batchSkus]);
+  const barcodeSet = new Set([...usedBarcodes, ...batchBarcodes]);
+  const generatedCode = (prefix, used) => {
+    const normalize = prefix === 'SKU' ? (value) => value.toLowerCase() : (value) => value;
+    let value;
+    do {
+      value = `${prefix}-${randomUUID().slice(0, 8).toUpperCase()}`;
+    } while (used.has(normalize(value)));
+    used.add(normalize(value));
+    return value;
+  };
+  for (const product of productsToCreate) {
+    if (!product.sku) product.sku = generatedCode('SKU', skuSet);
+    if (!product.barcode) product.barcode = generatedCode('BAR', barcodeSet);
+  }
+
+  const branchId = getDefaultBranchId(businessId);
+  const createdIds = productsToCreate.map(() => randomUUID());
+  db.transaction(() => {
+    const insertProduct = db.prepare(
+      `INSERT INTO products
+         (id, business_id, branch_id, name, description, sku, barcode, category, image,
+          selling_price, cost_price, quantity, min_stock, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+    );
+    const insertInventory = db.prepare(
+      'INSERT INTO inventory (id, business_id, product_id, branch_id, quantity, reserved) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    const insertMovement = db.prepare(
+      `INSERT INTO inventory_movements
+         (id, business_id, product_id, branch_id, change, reason, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    );
+    productsToCreate.forEach((product, index) => {
+      const id = createdIds[index];
+      insertProduct.run(
+        id, businessId, branchId, product.name, product.description, product.sku, product.barcode,
+        product.category, product.image || '', toCents(product.sellingPrice), toCents(product.costPrice),
+        product.quantity, product.minStock,
+      );
+      insertInventory.run(randomUUID(), businessId, id, branchId, product.quantity, 0);
+      if (product.quantity > 0) {
+        insertMovement.run(randomUUID(), businessId, id, branchId, product.quantity, 'initial_stock', req.user.id);
+      }
+      recordAudit({
+        businessId,
+        actorId: req.user.id,
+        action: 'product.created',
+        details: { productId: id },
+      });
+    });
+  })();
+
+  const created = createdIds.map((id) => db.prepare('SELECT * FROM products WHERE id = ?').get(id));
+  created.forEach((product) => {
+    if (product.quantity <= product.min_stock) {
+      notifyLowStock({
+        businessId, productId: product.id, branchId,
+        previousQuantity: product.min_stock + 1, quantity: product.quantity,
+      });
+    }
+  });
+  return res.status(201).json({ created: created.length });
+});
+
+app.use('/api/products/bulk', (error, req, res, next) => {
+  if (error.type === 'entity.too.large') {
+    return res.status(413).json({
+      message: 'Request body too large.',
+      errors: [{ row: null, message: `JSON request body must not exceed ${BULK_PRODUCTS_JSON_LIMIT}.` }],
+    });
+  }
+  if (error.type === 'entity.parse.failed') {
+    return res.status(400).json({
+      message: 'Invalid JSON payload.',
+      errors: [{ row: null, message: 'Request body must contain valid JSON.' }],
+    });
+  }
+  return next(error);
+});
+
+app.post('/api/products', authRequired, requirePermission('products.manage'), (req, res) => {
+  // Keep the established camelCase contract while accepting the equivalent
+  // snake_case and common catalog form field names used by existing clients.
+  const parsed = productCreateSchema.safeParse(normalizeProductCreateBody(req.body));
   if (!parsed.success) {
     return res.status(400).json({ message: 'Invalid product payload', errors: parsed.error.flatten() });
   }

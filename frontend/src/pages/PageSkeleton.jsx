@@ -18,6 +18,7 @@ const pageDefinitions = [
   { pattern: /^\/orders\/[^/]+$/, title: 'Order details', variant: 'detail' },
   { pattern: /^\/orders$/, title: 'Orders', variant: 'table' },
   { pattern: /^\/products\/new$/, title: 'Add product', variant: 'form' },
+  { pattern: /^\/products\/import$/, title: 'Import products', variant: 'form' },
   { pattern: /^\/products\/[^/]+\/edit$/, title: 'Edit product', variant: 'form' },
   { pattern: /^\/products\/[^/]+$/, title: 'Product details', variant: 'detail' },
   { pattern: /^\/(?:products|categories|product-variations|barcodes)$/, title: 'Product catalogue', variant: 'table' },

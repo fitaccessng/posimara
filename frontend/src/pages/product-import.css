@@ -1,0 +1,142 @@
+.imara-page .product-import-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.imara-page .product-import-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 0.62fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.imara-page .product-import-picker {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: clamp(24px, 5vw, 48px) 20px;
+  border: 1px dashed #9cab99;
+  border-radius: 6px;
+  background: linear-gradient(145deg, #f8faf4, #fff);
+  text-align: center;
+}
+
+.imara-page .product-import-picker strong {
+  font: 500 1.2rem Georgia, serif;
+}
+
+.imara-page .product-import-picker input {
+  max-width: 420px;
+  min-height: 44px;
+  padding: 8px;
+  font-size: 0.86rem;
+}
+
+.imara-page .product-import-picker input::file-selector-button {
+  min-height: 38px;
+  margin-right: 10px;
+  padding: 6px 12px;
+  border: 1px solid #cdd5cb;
+  border-radius: 4px;
+  background: #fff;
+  color: #172820;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.imara-page .product-import-specs {
+  display: grid;
+  gap: 14px;
+}
+
+.imara-page .product-import-specs dl {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+}
+
+.imara-page .product-import-specs dt {
+  margin-bottom: 4px;
+  color: #246344;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.imara-page .product-import-specs dd {
+  margin: 0;
+  color: #536157;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.imara-page .product-import-specs code {
+  color: #24372b;
+  font-size: 0.8rem;
+}
+
+.imara-page .product-import-preview {
+  margin-top: 20px;
+}
+
+.imara-page .product-import-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.imara-page .product-import-preview-head h2 {
+  margin: 0;
+}
+
+.imara-page .product-import-preview td {
+  vertical-align: top;
+}
+
+.imara-page .product-import-row-error {
+  display: block;
+  margin-top: 5px;
+  color: #913b31;
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.imara-page .product-import-success {
+  padding: 15px 17px;
+  border: 1px solid #c9e2cb;
+  border-radius: 5px;
+  background: #eef8ec;
+  color: #286542;
+}
+
+@media (max-width: 840px) {
+  .imara-page .product-import-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .imara-page .product-import-actions,
+  .imara-page .product-import-preview-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .imara-page .product-import-actions > *,
+  .imara-page .product-import-preview-head > * {
+    width: 100%;
+    text-align: center;
+  }
+
+  .imara-page .product-import-picker {
+    padding: 24px 14px;
+  }
+}

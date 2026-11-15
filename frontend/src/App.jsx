@@ -31,6 +31,7 @@ const OrdersDirectoryPage = page(() => import('./pages/standalone/OrdersDirector
 const OrderDetailsPage = page(() => import('./pages/standalone/OrderDetailsPage.jsx'));
 
 const ProductsPage = page(() => import('./pages/standalone/ProductsPage.jsx'));
+const ProductImportPage = page(() => import('./pages/standalone/ProductImportPage.jsx'));
 const AddProductPage = page(() => import('./pages/standalone/AddProductPage.jsx'));
 const EditProductPage = page(() => import('./pages/standalone/EditProductPage.jsx'));
 const ProductDetailsPage = page(() => import('./pages/standalone/ProductDetailsPage.jsx'));
@@ -155,6 +156,7 @@ function AppRoutes() {
         <Route path="/orders/:orderId" element={<OrderDetailsPage />} />
 
         <Route path="/products" element={<ProductsPage />} />
+        <Route path="/products/import" element={<ProductImportPage />} />
         <Route path="/products/new" element={<AddProductPage />} />
         <Route path="/products/:productId/edit" element={<EditProductPage />} />
         <Route path="/products/:productId" element={<ProductDetailsPage />} />
