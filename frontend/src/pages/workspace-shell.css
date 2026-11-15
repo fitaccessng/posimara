@@ -278,3 +278,194 @@
   .workspace-shell *::before,
   .workspace-shell *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+
+#workspace-main {
+  overflow-x: clip;
+}
+
+#workspace-main > :where(main, .solo-page, .im-page, .imara-page, .settings-page, .isp) {
+  width: 100%;
+  max-width: 1680px;
+  min-width: 0;
+  margin-inline: auto;
+}
+
+#workspace-main :where(main, section, article, aside, form, header, footer, figure, div) {
+  min-width: 0;
+}
+
+#workspace-main :where(img, video, canvas, svg) {
+  max-width: 100%;
+}
+
+#workspace-main :where(.table-wrap, .orders-table-wrap, .im-table-wrap, .report-table-wrap, .st-table-wrap) {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+#workspace-main :where(.table-wrap, .orders-table-wrap, .im-table-wrap, .report-table-wrap, .st-table-wrap) table {
+  max-width: 100%;
+}
+
+@media (max-width: 1024px) {
+  .workspace-shell {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  #workspace-main .metric-ribbon {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #workspace-main :where(.im-metrics-grid, .im-grid-4, .im-grid-3, .stat-grid, .stats-grid, .metric-grid) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 840px) {
+  .workspace-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #workspace-main :where(.dashboard-primary-grid, .dashboard-columns, .dashboard-feeds, .dashboard-business-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #workspace-main :where(.im-head, .mast, .orders-intro, .detail-banner, .section-head, .page-heading) {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  #workspace-main :where(.im-head, .mast, .orders-intro, .detail-banner) > :where(div, section) {
+    min-width: min(100%, 280px);
+  }
+
+  #workspace-main :where(.mast-meta, .im-head-aside) {
+    text-align: left;
+  }
+
+  #workspace-main :where(.imara-page, .im-page, .solo-page, .settings-page, .isp) {
+    overflow-wrap: anywhere;
+  }
+
+  #workspace-main :where(.imara-page .split, .im-page .im-split, .im-page .im-settings-columns, .im-page .im-form-grid, .imara-page .form-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #workspace-main :where(.imara-page .stat-row, .imara-page .tile-grid, .im-page .im-metrics-grid, .im-page .im-grid-4, .im-page .im-grid-3, .im-page .im-grid) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #workspace-main :where(.imara-page .wide, .im-page .wide) {
+    grid-column: 1 / -1;
+  }
+
+  #workspace-main :where(.paper.pad, .im-panel, .solo-sheet) {
+    padding: clamp(14px, 3vw, 22px);
+  }
+
+  #workspace-main :where(.im-page input:not([type="checkbox"]):not([type="radio"]), .im-page select, .im-page textarea, .imara-page input, .imara-page select, .imara-page textarea) {
+    min-height: 44px;
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 560px) {
+  #workspace-main > :where(.solo-page, .im-page, .imara-page, .settings-page, .isp) {
+    padding-inline: 14px;
+  }
+
+  #workspace-main .dashboard-page-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  #workspace-main .dashboard-page-heading .solo-intro {
+    max-width: 100%;
+  }
+
+  #workspace-main .dashboard-primary-action {
+    min-height: 44px;
+  }
+
+  #workspace-main .metric-ribbon .dashboard-metric {
+    min-height: 126px;
+    padding: 13px 12px;
+    column-gap: 8px;
+  }
+
+  #workspace-main .metric-ribbon .dashboard-metric-icon {
+    width: 31px;
+    height: 31px;
+  }
+
+  #workspace-main .dashboard-metric small {
+    font-size: 8px;
+    letter-spacing: .05em;
+  }
+
+  #workspace-main .dashboard-metric > span:last-child {
+    font-size: 9px;
+    line-height: 1.4;
+  }
+
+  #workspace-main :where(.im-head, .mast, .orders-intro, .detail-banner, .section-head, .page-heading, .feed-heading, .toolbar, .orders-toolbar) {
+    gap: 12px;
+  }
+
+  #workspace-main :where(.im-head h1, .mast h1, .orders-intro h1, .detail-banner h1) {
+    font-size: clamp(1.7rem, 8vw, 2.45rem);
+    overflow-wrap: anywhere;
+  }
+
+  #workspace-main :where(.imara-page .stat-row, .imara-page .tile-grid, .im-page .im-metrics-grid, .im-page .im-grid-4, .im-page .im-grid-3, .im-page .im-grid, .im-page .im-form-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #workspace-main :where(.imara-page .wide, .im-page .wide) {
+    grid-column: auto;
+  }
+
+  #workspace-main :where(.imara-page .pad, .im-page .im-panel, .solo-sheet) {
+    padding: 14px;
+  }
+
+  #workspace-main :where(.imara-page .toolbar, .im-page .im-form-actions, .imara-page .form-actions) {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  #workspace-main :where(.imara-page .toolbar > *, .im-page .im-form-actions > *, .imara-page .form-actions > *) {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  #workspace-main :where(.imara-page .search) {
+    min-width: 0;
+  }
+
+  #workspace-main :where(.orders-intro label, .im-page .im-head .im-tag, .imara-page .mast-meta) {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  #workspace-main :where(.orders-toolbar, .pos-head, .checkout-head, .payment-nav) {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 380px) {
+  .workspace-topbar {
+    gap: 7px;
+    padding-inline: 10px;
+  }
+
+  .workspace-topbar-actions {
+    gap: 6px;
+  }
+
+  #workspace-main :where(.im-head .im-tag, .mast-meta, .dashboard-primary-action) {
+    white-space: normal;
+  }
+}
