@@ -1,0 +1,649 @@
+.settings-page {
+  --settings-ink: #203229;
+  --settings-muted: #6b7970;
+  --settings-line: #dce5dc;
+  --settings-green: #24563f;
+  --settings-lime: #d9ef8a;
+  min-width: 0;
+  min-height: calc(100dvh - 118px);
+  overflow-x: clip;
+  padding: clamp(18px, 3.2vw, 42px);
+  color: var(--settings-ink);
+  background:
+    radial-gradient(ellipse at 86% 0, rgb(220 238 220 / 42%), transparent 34rem),
+    #f5f8f4;
+  font-family: "Poppins", "Avenir Next", sans-serif;
+}
+
+.settings-page :where(*, *::before, *::after) {
+  box-sizing: border-box;
+}
+
+.settings-page .im-wrap {
+  width: 100%;
+  max-width: 1240px;
+}
+
+.settings-page :where(.im-page, .im-wrap, .im-flow, .im-panel, .im-form-grid, .im-grid, .settings-hero, .plan-grid, .billing-summary, .security-grid, .discount-settings-shell, .discount-settings-grid) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.settings-page :where(.im-form-grid > *, .setting-links > *, .bank-account-form > *, .plan-grid > *, .billing-summary > *, .security-grid > *) {
+  min-width: 0;
+}
+
+.settings-page :where(.im-wrap, .im-flow, .im-panel, .im-form-grid, .im-grid, .settings-hero, .plan-grid, .billing-summary, .security-grid) {
+  min-width: 0;
+}
+
+.settings-page :where(.im-panel-top > div, .im-head > div, .im-profile-banner > div, .im-list span, .im-list strong) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-page .im-head {
+  align-items: flex-start;
+  padding-bottom: clamp(18px, 2.5vw, 28px);
+  border-bottom-color: rgb(32 50 41 / 12%);
+}
+
+.settings-page .im-head h1 {
+  max-width: 16ch;
+  font-size: clamp(2rem, 4vw, 3.3rem);
+}
+
+.settings-page .im-lede {
+  max-width: 62ch;
+  line-height: 1.7;
+}
+
+.settings-page .im-panel,
+.settings-page .im-card,
+.settings-page .im-slab,
+.settings-page .im-status,
+.settings-page .im-note {
+  box-shadow: 0 16px 38px rgb(23 47 33 / 6%);
+}
+
+.settings-page .im-panel,
+.settings-page .im-card,
+.settings-page .im-slab {
+  border-color: rgb(36 73 50 / 12%);
+  border-radius: 16px;
+}
+
+.settings-page .im-panel {
+  padding: clamp(16px, 2.4vw, 25px);
+}
+
+.settings-page :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-height: 46px;
+  padding: 11px 13px;
+  border: 1px solid var(--settings-line);
+  border-radius: 10px;
+  color: var(--settings-ink);
+  background: #fff;
+  font: inherit;
+}
+
+.settings-page :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus-visible {
+  border-color: #6f9c79;
+  outline: 3px solid rgb(111 156 121 / 18%);
+  outline-offset: 1px;
+}
+
+.settings-page :where(label) {
+  min-width: 0;
+  color: var(--settings-ink);
+  font-size: .82rem;
+  font-weight: 650;
+}
+
+.settings-page :where(label > input, label > select, label > textarea) {
+  margin-top: 8px;
+}
+
+.settings-page :where(label small) {
+  display: block;
+  margin-top: 6px;
+  color: var(--settings-muted);
+  font-size: .72rem;
+  font-weight: 400;
+  line-height: 1.55;
+}
+
+.settings-page :where(button) {
+  font: inherit;
+}
+
+.settings-page :where(button:not(:disabled)) {
+  cursor: pointer;
+}
+
+.settings-page :where(button:focus-visible, a:focus-visible) {
+  outline: 3px solid rgb(111 156 121 / 40%);
+  outline-offset: 2px;
+}
+
+.settings-page .im-button {
+  min-height: 42px;
+  padding: 10px 16px;
+  border: 1px solid #214e3b;
+  border-radius: 10px;
+  color: #fff;
+  background: #214e3b;
+  box-shadow: 0 7px 16px rgb(33 78 59 / 16%);
+  transition: background .16s ease, transform .16s ease;
+}
+
+.settings-page .im-button:hover:not(:disabled) {
+  background: #173d2d;
+  transform: translateY(-1px);
+}
+
+.settings-page :where(.im-grid-4, .im-grid-3, .im-split, .im-form-grid) {
+  min-width: 0;
+}
+
+.business-profile-page .im-profile-banner {
+  flex-wrap: wrap;
+  border: 1px solid #e4ebdf;
+  border-radius: 14px;
+}
+
+.business-profile-page .im-slab {
+  flex-wrap: wrap;
+}
+
+.business-profile-page .im-slab > div:nth-child(2) {
+  min-width: min(100%, 220px);
+}
+
+.business-profile-page .im-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.business-profile-page .im-form-grid .wide {
+  grid-column: 1 / -1;
+}
+
+.currency-settings-page .im-panel {
+  max-width: 740px;
+}
+
+.currency-settings-page .im-panel > label {
+  display: block;
+  width: min(100%, 380px);
+  margin-top: 22px;
+}
+
+.general-settings-page .general-settings {
+  gap: 18px;
+}
+
+.general-settings-page .setting-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.general-settings-page .setting-link {
+  display: flex;
+  min-width: 0;
+  min-height: 108px;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 17px;
+  border: 1px solid #e1e9e0;
+  border-radius: 13px;
+  color: var(--settings-ink);
+  background: #fff;
+  text-decoration: none;
+  transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+
+.general-settings-page .setting-link:hover {
+  border-color: #a7c3a6;
+  box-shadow: 0 12px 24px rgb(27 60 39 / 8%);
+  transform: translateY(-2px);
+}
+
+.general-settings-page .setting-link strong {
+  color: var(--settings-green);
+  font-size: .9rem;
+}
+
+.general-settings-page .setting-link span {
+  color: var(--settings-muted);
+  font-size: .78rem;
+  line-height: 1.55;
+}
+
+.payment-settings-page .im-flow {
+  min-width: 0;
+}
+
+.payment-settings-page .im-panel-top {
+  flex-wrap: wrap;
+}
+
+.payment-settings-page .im-list li {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.payment-settings-page .bank-list {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+}
+
+.payment-settings-page .bank-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #e0e9df;
+  border-radius: 13px;
+  background: linear-gradient(110deg, #f8faf6, #fff);
+}
+
+.payment-settings-page .bank-item-details {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.payment-settings-page .bank-item-bank {
+  color: var(--settings-muted);
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.payment-settings-page .bank-item strong {
+  overflow-wrap: anywhere;
+  font-size: .94rem;
+}
+
+.payment-settings-page .bank-item-number {
+  color: #52695a;
+  font-size: .84rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.payment-settings-page .bank-item .im-text-button {
+  flex: 0 0 auto;
+}
+
+.payment-settings-page .bank-empty {
+  margin: 15px 0;
+  padding: 16px;
+  border: 1px dashed #cbd9c9;
+  border-radius: 12px;
+  color: var(--settings-muted);
+  background: #f9fbf7;
+  line-height: 1.6;
+}
+
+.payment-settings-page .bank-account-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+  margin-top: 22px;
+  padding-top: 20px;
+  border-top: 1px solid #e8eee6;
+}
+
+.payment-settings-page .bank-form-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.subscription-page .settings-hero,
+.subscription-page .plan-grid,
+.billing-history-page .billing-summary,
+.security-page .security-grid {
+  display: grid;
+  min-width: 0;
+  gap: 16px;
+}
+
+.subscription-page .settings-hero {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+
+.subscription-page .settings-hero-card,
+.subscription-page .plan-card,
+.billing-history-page .billing-summary-card,
+.security-page .security-card {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  padding: clamp(18px, 2.3vw, 25px);
+  border: 1px solid #dfe8de;
+  border-radius: 17px;
+  background: #fff;
+  box-shadow: 0 14px 34px rgb(23 47 33 / 6%);
+}
+
+.subscription-page .settings-hero-card:first-child {
+  color: #f0f7ef;
+  background: #214e3b;
+}
+
+.subscription-page .settings-hero-card:first-child .im-kicker,
+.subscription-page .settings-hero-card:first-child .im-muted {
+  color: #d2e2d5;
+}
+
+.subscription-page .settings-hero-card h2,
+.subscription-page .plan-card h2,
+.billing-history-page .billing-summary-card h2,
+.security-page .security-card h2 {
+  margin: 9px 0;
+  font-size: clamp(1.05rem, 1.7vw, 1.45rem);
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
+}
+
+.subscription-page .settings-hero-card .im-muted,
+.subscription-page .plan-meta,
+.billing-history-page .billing-summary-card .im-muted,
+.security-page .security-card .im-muted {
+  font-size: .78rem;
+  line-height: 1.65;
+}
+
+.subscription-page .plan-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  align-items: stretch;
+}
+
+.subscription-page .plan-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  min-height: 185px;
+  height: 100%;
+  overflow-wrap: anywhere;
+  border-top: 4px solid #b5c5b2;
+  transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
+}
+
+.subscription-page .plan-card:hover {
+  border-top-color: #668f6b;
+  box-shadow: 0 18px 38px rgb(23 47 33 / 10%);
+  transform: translateY(-3px);
+}
+
+.subscription-page .plan-card.active {
+  border: 2px solid #24563f;
+  border-top-width: 6px;
+  background:
+    radial-gradient(ellipse at 100% 0, rgb(217 239 138 / 38%), transparent 58%),
+    #eef5e9;
+  box-shadow: 0 18px 38px rgb(23 47 33 / 11%);
+}
+
+.subscription-page .plan-card.active .plan-badge {
+  border-color: #24563f;
+  color: #fff;
+  background: #24563f;
+}
+
+.subscription-page .plan-card.active::after {
+  content: "ACTIVE PLAN";
+  position: absolute;
+  top: 17px;
+  right: 17px;
+  color: #24563f;
+  font-size: .62rem;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.subscription-page .plan-card h2 {
+  margin: 4px 0 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.6rem, 2.8vw, 2.25rem);
+  font-weight: 500;
+}
+
+.subscription-page .plan-badge {
+  padding: 5px 9px;
+  border: 1px solid #dce7d9;
+  border-radius: 999px;
+  color: #49644e;
+  background: #f2f7ef;
+  font-size: .65rem;
+  font-weight: 750;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.subscription-page .plan-meta {
+  color: var(--settings-muted);
+}
+
+.billing-history-page .billing-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.billing-history-page .billing-summary-card {
+  min-height: 175px;
+}
+
+.billing-history-page .billing-summary-card .amount {
+  display: block;
+  margin: 18px 0 10px;
+  color: var(--settings-green);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.55rem, 2.4vw, 2.2rem);
+  overflow-wrap: anywhere;
+}
+
+.billing-history-page .invoice-empty {
+  display: grid;
+  min-height: 190px;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px;
+  border: 1px dashed #cbd9c9;
+  border-radius: 13px;
+  color: var(--settings-muted);
+  background: #f9fbf7;
+  text-align: center;
+}
+
+.billing-history-page .invoice-empty strong {
+  color: var(--settings-ink);
+}
+
+.security-page .security-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.security-page .security-card {
+  min-height: 175px;
+}
+
+.security-page .status-bullet {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: 8px;
+  background: #c18b4d;
+  box-shadow: 0 0 0 5px rgb(193 139 77 / 14%);
+}
+
+.settings-page :where(.im-table-scroll) {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+.settings-page :where(.im-table) {
+  min-width: 580px;
+}
+
+.settings-page .im-status-error {
+  overflow-wrap: anywhere;
+}
+
+.discount-settings-page {
+  min-width: 0;
+  min-height: calc(100dvh - 118px);
+  width: 100%;
+}
+
+.discount-settings-page .discount-settings-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(220px, .42fr);
+}
+
+.discount-settings-page .discount-settings-shell,
+.discount-settings-page .discount-settings-grid,
+.discount-settings-page .discount-settings-form-card,
+.discount-settings-page .discount-settings-sidebar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (max-width: 760px) {
+  .settings-page {
+    padding: 20px clamp(14px, 4vw, 24px);
+  }
+
+  .settings-page .im-head {
+    flex-direction: column;
+  }
+
+  .settings-page .im-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page .im-head-aside {
+    text-align: left;
+  }
+
+  .settings-page :where(.im-grid-4, .im-grid-3, .im-split, .im-settings-columns) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page .im-head .im-tag {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .settings-page .im-table {
+    min-width: 520px;
+  }
+
+  .discount-settings-page .discount-settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .discount-settings-page .discount-settings-sidebar {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  }
+
+  .discount-settings-page .discount-settings-shell {
+    padding-inline: clamp(12px, 4vw, 24px);
+  }
+}
+
+@media (max-width: 560px) {
+  .business-profile-page .im-form-grid,
+  .general-settings-page .setting-links,
+  .payment-settings-page .bank-account-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .business-profile-page .im-form-grid .wide,
+  .payment-settings-page .bank-form-actions {
+    grid-column: auto;
+  }
+
+  .business-profile-page .im-slab {
+    align-items: flex-start !important;
+  }
+
+  .business-profile-page .im-slab > button {
+    width: 100%;
+  }
+
+  .payment-settings-page .bank-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .payment-settings-page .bank-item .im-text-button {
+    align-self: flex-end;
+  }
+
+  .payment-settings-page .bank-form-actions,
+  .payment-settings-page .bank-form-actions .im-button {
+    width: 100%;
+  }
+
+  .settings-page .im-form-actions .im-button {
+    width: 100%;
+  }
+
+  .settings-page .im-panel {
+    padding: 15px;
+  }
+
+  .settings-page .im-form-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .settings-page .im-profile-banner {
+    align-items: flex-start;
+  }
+
+  .settings-page .im-table {
+    min-width: 480px;
+  }
+
+  .discount-settings-page .discount-settings-notice {
+    align-items: flex-start;
+  }
+
+  .discount-settings-page .discount-settings-notice-copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .discount-settings-page .discount-settings-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-page *,
+  .settings-page *::before,
+  .settings-page *::after {
+    scroll-behavior: auto !important;
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

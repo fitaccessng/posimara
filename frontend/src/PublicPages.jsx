@@ -1,0 +1,10 @@
+export { default as Landing } from "./pages/standalone/Landing.jsx";
+export { default as About } from "./pages/standalone/About.jsx";
+export { default as Pricing } from "./pages/standalone/Pricing.jsx";
+export { default as Contact } from "./pages/standalone/Contact.jsx";
+export { default as Login } from "./pages/standalone/Login.jsx";
+export { default as Registration } from "./pages/standalone/Registration.jsx";
+export { default as EmailVerification } from "./pages/standalone/EmailVerification.jsx";
+export { default as ForgotPassword } from "./pages/standalone/ForgotPassword.jsx";
+export { default as ResetPassword } from "./pages/standalone/ResetPassword.jsx";
+export { default } from "./pages/standalone/Landing.jsx";

@@ -1,0 +1,74 @@
+.transfer-destinations {
+  display: grid;
+  min-width: 0;
+  gap: 11px;
+  margin: 18px 0;
+  padding: clamp(14px, 3vw, 20px);
+  border: 1px solid #dfe9df;
+  border-radius: 12px;
+  background: #f7faf6;
+}
+
+.transfer-destinations-heading {
+  display: grid;
+  gap: 4px;
+}
+
+.transfer-destinations-heading strong {
+  color: #214e3b;
+  font-size: .9rem;
+}
+
+.transfer-destinations-heading span,
+.transfer-destinations > p {
+  margin: 0;
+  color: #68786d;
+  font-size: .78rem;
+  line-height: 1.55;
+}
+
+.transfer-destination {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 14px;
+  border: 1px solid #e1e9e1;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.transfer-destination > div {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.transfer-destination small {
+  color: #718078;
+  font-size: .7rem;
+}
+
+.transfer-destination strong,
+.transfer-destination b {
+  color: #22372b;
+  font-size: .84rem;
+  overflow-wrap: anywhere;
+}
+
+.transfer-destination b {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+@media (max-width: 520px) {
+  .transfer-destination {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .transfer-destination b {
+    text-align: left;
+  }
+}

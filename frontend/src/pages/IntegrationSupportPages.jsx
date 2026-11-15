@@ -1,0 +1,15 @@
+export { default as Integrations } from "./standalone/Integrations.jsx";
+export { default as ConnectStore } from "./standalone/ConnectStore.jsx";
+export { default as WooCommerceIntegration } from "./standalone/WooCommerceIntegration.jsx";
+export { default as IntegrationDetails } from "./standalone/IntegrationDetails.jsx";
+export { default as SynchronizationHistory } from "./standalone/SynchronizationHistory.jsx";
+export { default as APIAndWebhooks } from "./standalone/APIAndWebhooks.jsx";
+export { default as OfflineSales } from "./standalone/OfflineSales.jsx";
+export { default as SynchronizationStatus } from "./standalone/SynchronizationStatus.jsx";
+export { default as SyncError } from "./standalone/SyncError.jsx";
+export { default as HelpCentre } from "./standalone/HelpCentre.jsx";
+export { default as Support } from "./standalone/Support.jsx";
+export { default as FAQ } from "./standalone/FAQ.jsx";
+export { default as PrivacyPolicy } from "./standalone/PrivacyPolicy.jsx";
+export { default as TermsAndConditions } from "./standalone/TermsAndConditions.jsx";
+export { default as ContactSupport } from "./standalone/ContactSupport.jsx";

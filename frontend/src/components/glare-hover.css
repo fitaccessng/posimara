@@ -1,0 +1,29 @@
+.glare-hover {
+  --glare-x: 50%;
+  --glare-y: 50%;
+  position: relative;
+  display: inline-flex;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: inherit;
+}
+
+.glare-hover__streak {
+  position: absolute;
+  z-index: 1;
+  inset: -120% -40%;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(105deg, transparent 46%, rgb(255 255 255 / 5%) 49%, rgb(255 255 255 / 32%) 50%, rgb(255 255 255 / 5%) 51%, transparent 54%);
+  transform: translate3d(calc(var(--glare-x) - 50%), calc(var(--glare-y) - 50%), 0) rotate(-8deg);
+  transition: opacity 180ms ease;
+}
+
+.glare-hover:hover .glare-hover__streak,
+.glare-hover:focus-within .glare-hover__streak {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glare-hover__streak { transition: none; }
+}
