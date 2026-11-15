@@ -159,6 +159,28 @@ test('business APIs scope records and support inventory, customer, receipt, sett
         method: 'POST', body: JSON.stringify({ token: expiringRequest.body.developmentResetToken, password: 'CoverageExpired123!' }),
       })).response.status, 400);
     }
+    const updatedUserProfile = await request(server, '/api/profile', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${testAuthToken}` },
+      body: JSON.stringify({ name: 'Updated Coverage Owner', email: ' updated-owner@posimara.test ' }),
+    });
+    assert.equal(updatedUserProfile.response.status, 200);
+    assert.equal(updatedUserProfile.body.name, 'Updated Coverage Owner');
+    assert.equal(updatedUserProfile.body.email, 'updated-owner@posimara.test');
+    assert.equal(updatedUserProfile.body.role, 'Owner');
+    assert.equal((await request(server, '/api/profile', {
+      headers: { Authorization: `Bearer ${testAuthToken}` },
+    })).body.email, 'updated-owner@posimara.test');
+    assert.equal((await request(server, '/api/profile', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${testAuthToken}` },
+      body: JSON.stringify({ name: 'Changed Owner', role: 'Admin' }),
+    })).response.status, 400, 'self-service profile updates must not change account permissions');
+    assert.equal((await request(server, '/api/profile', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${testAuthToken}` },
+      body: JSON.stringify({ email: 'not-an-email' }),
+    })).response.status, 400);
 
     const contact = await request(server, '/api/contact', {
       method: 'POST',

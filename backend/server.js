@@ -7308,10 +7308,10 @@ app.post('/api/api-keys/:keyId/revoke', authRequired, requirePermission('setting
 app.patch('/api/profile', authRequired, (req, res) => {
   const parsed = z.object({
     name: z.string().trim().min(2).max(160).optional(),
-    email: z.string().email().optional(),
-    currentPassword: z.string().min(8).optional(),
-    newPassword: z.string().min(8).optional(),
-  }).refine((value) => Object.keys(value).length > 0)
+    email: z.string().trim().email().max(254).optional(),
+    currentPassword: z.string().min(8).max(200).optional(),
+    newPassword: z.string().min(8).max(200).optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0)
     .refine((value) => !value.newPassword || Boolean(value.currentPassword), { message: 'Current password is required to change password.' })
     .safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Invalid profile update', errors: parsed.error.flatten() });
