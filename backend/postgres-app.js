@@ -1,0 +1,421 @@
+'use strict';
+
+const express = require('express');
+const cors = require('cors');
+const rateLimit = require('express-rate-limit');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const { randomUUID, createHash } = require('node:crypto');
+const { z } = require('zod');
+const { mountPostgresPosRoutes } = require('./postgres-pos-routes');
+const { mountPostgresAccountRoutes } = require('./postgres-account-routes');
+const { mountPostgresPurchaseRoutes } = require('./postgres-purchase-routes');
+const { mountPostgresOperationsRoutes } = require('./postgres-operations-routes');
+const { mountPostgresPaymentRoutes } = require('./postgres-payment-routes');
+const { mountPostgresCatalogRoutes } = require('./postgres-catalog-routes');
+const { mountPostgresTenantRoutes } = require('./postgres-tenant-routes');
+const { mountPostgresOfflineRoutes } = require('./postgres-offline-routes');
+const { mountPostgresIntegrationRoutes } = require('./postgres-integration-routes');
+const { mountPostgresApiKeyRoutes, permissionFingerprint } = require('./postgres-api-key-routes');
+const { mountPostgresReportRoutes } = require('./postgres-report-routes');
+
+const ROLE_PERMISSIONS = {
+  Owner: ['*'],
+  Administrator: ['*'],
+  Manager: ['orders.create', 'orders.view', 'orders.manage', 'products.view', 'products.manage', 'inventory.manage', 'inventory.view', 'inventory.adjust', 'suppliers.view', 'suppliers.manage', 'purchases.view', 'purchases.create', 'purchases.receive', 'customers.view', 'customers.manage', 'reports.view', 'payments.view', 'payments.create', 'payments.confirm_manual', 'payments.verify', 'refunds.manage', 'staff.view', 'staff.manage', 'branches.view', 'branches.manage', 'expenses.view', 'expenses.manage', 'settings.manage'],
+  Cashier: ['orders.create', 'orders.view', 'products.view', 'customers.view', 'customers.manage', 'payments.create', 'payments.view'],
+  'Inventory Staff': ['products.view', 'products.manage', 'inventory.manage', 'inventory.view', 'inventory.adjust', 'suppliers.view', 'suppliers.manage', 'purchases.view', 'purchases.create', 'purchases.receive', 'branches.view'],
+  Accountant: ['orders.view', 'payments.view', 'payments.verify', 'refunds.manage', 'reports.view', 'expenses.view', 'expenses.manage'],
+};
+
+const BUSINESS_COLUMNS = new Set(['name', 'email', 'phone', 'address', 'currency', 'timezone']);
+const BUSINESS_PROFILE_SQL = `
+  SELECT id, name, email, phone, address, currency, timezone, logo_data_url, created_at, updated_at
+  FROM businesses WHERE id = $1
+`;
+
+function sanitizeUser(user) {
+  if (!user) return null;
+  const { password_hash: passwordHash, ...safeUser } = user;
+  return safeUser;
+}
+
+function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
+  if (!database || typeof database.query !== 'function'
+    || typeof database.transaction !== 'function') {
+    throw new TypeError('A PostgreSQL database is required.');
+  }
+  if (typeof jwtSecret !== 'string' || jwtSecret.length === 0) {
+    throw new TypeError('JWT_SECRET is required.');
+  }
+
+  const app = express();
+  const allowedOrigins = (env.CORS_ORIGINS
+    || (env.NODE_ENV === 'production' ? '' : 'http://localhost:5173,http://127.0.0.1:5173'))
+    .split(',').map((origin) => origin.trim()).filter(Boolean);
+  const authRateLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.use(cors({
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+      return callback(new Error('Origin is not allowed by CORS'));
+    },
+    credentials: true,
+  }));
+  app.use(express.json({
+    limit: '2mb',
+    verify(req, res, buffer) {
+      if (req.originalUrl === '/api/payments/mock/webhook') req.rawBody = Buffer.from(buffer);
+    },
+  }));
+
+  async function authRequired(req, res, next) {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+    if (!token) return res.status(401).json({ message: 'Authentication required' });
+
+    if (token.startsWith('pim_live_')) {
+      if (!/^pim_live_[A-Za-z0-9_-]{43}$/.test(token)) {
+        return res.status(401).json({ message: 'Invalid or expired API key' });
+      }
+      try {
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const result = await database.query(
+          `SELECT u.*,k.id AS api_key_id,k.business_id AS api_key_business_id,
+                  k.creator_role AS api_key_creator_role,k.permissions_hash AS api_key_permissions_hash,
+                  k.creator_auth_version AS api_key_creator_auth_version,
+                  k.expires_at AS api_key_expires_at,k.revoked_at AS api_key_revoked_at
+           FROM api_keys k JOIN users u
+             ON u.id=k.creator_id AND u.business_id=k.business_id
+           WHERE k.token_hash=$1 LIMIT 1`,
+          [tokenHash],
+        );
+        const user = result.rows[0];
+        if (!user || user.api_key_revoked_at
+          || !Number.isFinite(new Date(user.api_key_expires_at).valueOf())
+          || new Date(user.api_key_expires_at).valueOf() <= Date.now()) {
+          return res.status(401).json({ message: 'Invalid or expired API key' });
+        }
+
+        let invalidationReason = null;
+        if (user.status !== 'active') invalidationReason = 'creator_disabled';
+        else if (user.business_id !== user.api_key_business_id) invalidationReason = 'creator_business_changed';
+        else if (user.role !== user.api_key_creator_role
+          || permissionFingerprint(user.role) !== user.api_key_permissions_hash) {
+          invalidationReason = 'creator_role_or_permissions_changed';
+        } else if ((user.auth_version ?? 0) !== user.api_key_creator_auth_version) {
+          invalidationReason = 'creator_credentials_changed';
+        }
+        if (invalidationReason) {
+          await database.transaction(async (tx) => {
+            const revoked = await tx.query(
+              `UPDATE api_keys SET revoked_at=CURRENT_TIMESTAMP,revocation_reason=$1
+               WHERE id=$2 AND business_id=$3 AND revoked_at IS NULL RETURNING id`,
+              [invalidationReason, user.api_key_id, user.api_key_business_id],
+            );
+            if (revoked.rows[0]) {
+              await tx.query(
+                `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
+                 VALUES ($1,$2,NULL,'api_key.invalidated',$3::jsonb)`,
+                [
+                  randomUUID(), user.api_key_business_id,
+                  JSON.stringify({
+                    keyId: user.api_key_id, creatorId: user.id, reason: invalidationReason,
+                  }),
+                ],
+              );
+            }
+          });
+          return res.status(401).json({ message: 'Invalid or expired API key' });
+        }
+
+        const touched = await database.query(
+          `UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP
+           WHERE id=$1 AND business_id=$2 AND revoked_at IS NULL
+             AND expires_at>CURRENT_TIMESTAMP RETURNING id`,
+          [user.api_key_id, user.api_key_business_id],
+        );
+        if (!touched.rows[0]) return res.status(401).json({ message: 'Invalid or expired API key' });
+        const {
+          api_key_id: _apiKeyId,
+          api_key_business_id: _apiKeyBusinessId,
+          api_key_creator_role: _apiKeyCreatorRole,
+          api_key_permissions_hash: _apiKeyPermissionsHash,
+          api_key_creator_auth_version: _apiKeyCreatorAuthVersion,
+          api_key_expires_at: _apiKeyExpiresAt,
+          api_key_revoked_at: _apiKeyRevokedAt,
+          ...creator
+        } = user;
+        req.user = sanitizeUser(creator);
+        return next();
+      } catch (error) {
+        return next(error);
+      }
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(token, jwtSecret);
+    } catch {
+      return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+
+    try {
+      const { rows } = await database.query('SELECT * FROM users WHERE id = $1', [decoded.id]);
+      const user = rows[0];
+      if (!user) return res.status(401).json({ message: 'User not found' });
+      if (user.status !== 'active') {
+        return res.status(401).json({ message: 'User account is inactive' });
+      }
+      if ((decoded.auth_version ?? 0) !== (user.auth_version ?? 0)) {
+        return res.status(401).json({ message: 'Session is no longer valid' });
+      }
+      req.user = sanitizeUser(user);
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  function requirePermission(permission) {
+    return (req, res, next) => {
+      const permissions = ROLE_PERMISSIONS[req.user?.role] || [];
+      if (!req.user) return res.status(401).json({ message: 'Authentication required' });
+      if (!permissions.includes('*') && !permissions.includes(permission)) {
+        return res.status(403).json({ message: `You do not have permission to ${permission}` });
+      }
+      return next();
+    };
+  }
+
+  function tokenFor(user) {
+    return jwt.sign({
+      id: user.id,
+      business_id: user.business_id,
+      email: user.email,
+      role: user.role,
+      auth_version: user.auth_version || 0,
+    }, jwtSecret, { expiresIn: '7d' });
+  }
+
+  app.get('/api/health', (req, res) => {
+    res.json({ ok: true, message: 'POS.IMARA PostgreSQL API is running', time: new Date().toISOString() });
+  });
+
+  app.post('/api/auth/register', authRateLimit, async (req, res, next) => {
+    const schema = z.object({
+      businessName: z.string().min(2),
+      name: z.string().min(2),
+      email: z.string().email(),
+      password: z.string().min(8),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'Invalid registration payload', errors: parsed.error.flatten() });
+    }
+
+    const { businessName, name, password } = parsed.data;
+    const email = parsed.data.email.toLowerCase();
+    try {
+      const existing = await database.query(
+        'SELECT id FROM users WHERE lower(email) = lower($1)',
+        [email],
+      );
+      if (existing.rows.length) {
+        return res.status(409).json({ message: 'An account with this email already exists.' });
+      }
+
+      const businessId = randomUUID();
+      const branchId = randomUUID();
+      const userId = randomUUID();
+      const passwordHash = await bcrypt.hash(password, 10);
+      const user = await database.transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO businesses (id, name, email, phone, currency, timezone)
+           VALUES ($1, $2, $3, '', 'NGN', 'Africa/Lagos')`,
+          [businessId, businessName, email],
+        );
+        await tx.query(
+          `INSERT INTO branches (id, business_id, name, address)
+           VALUES ($1, $2, 'Main Branch', 'Head Office')`,
+          [branchId, businessId],
+        );
+        const inserted = await tx.query(
+          `INSERT INTO users (id, business_id, name, email, password_hash, role, status)
+           VALUES ($1, $2, $3, $4, $5, 'Owner', 'active') RETURNING *`,
+          [userId, businessId, name, email, passwordHash],
+        );
+        await tx.query(
+          `INSERT INTO staff_members (id, business_id, user_id, role, status, created_by)
+           VALUES ($1, $2, $3, 'Owner', 'active', $3)`,
+          [randomUUID(), businessId, userId],
+        );
+        return inserted.rows[0];
+      });
+      return res.status(201).json({ user: sanitizeUser(user), token: tokenFor(user) });
+    } catch (error) {
+      if (error.code === '23505') {
+        return res.status(409).json({ message: 'An account with this email already exists.' });
+      }
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/login', authRateLimit, async (req, res, next) => {
+    const parsed = z.object({
+      email: z.string().email(),
+      password: z.string().min(8),
+    }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: 'Invalid login payload' });
+
+    try {
+      const result = await database.query(
+        'SELECT * FROM users WHERE lower(email) = lower($1)',
+        [parsed.data.email],
+      );
+      const user = result.rows[0];
+      if (!user || user.status !== 'active'
+        || !(await bcrypt.compare(parsed.data.password, user.password_hash))) {
+        return res.status(401).json({ message: 'Invalid email or password' });
+      }
+      return res.json({ user: sanitizeUser(user), token: tokenFor(user) });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.get('/api/auth/session', authRequired, (req, res) => res.json({ user: req.user }));
+
+  app.get('/api/business', authRequired, requirePermission('settings.manage'), async (req, res, next) => {
+    try {
+      const result = await database.query(BUSINESS_PROFILE_SQL, [req.user.business_id]);
+      if (!result.rows[0]) return res.status(404).json({ message: 'Business not found' });
+      const { logo_data_url: logoDataUrl, ...profile } = result.rows[0];
+      return res.json({ ...profile, logoDataUrl: logoDataUrl || null });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.patch('/api/business', authRequired, requirePermission('settings.manage'), async (req, res, next) => {
+    const parsed = z.object({
+      name: z.string().trim().min(2).max(160).optional(),
+      email: z.union([z.string().email(), z.literal('')]).optional(),
+      phone: z.string().max(40).optional(),
+      address: z.string().trim().max(500).optional(),
+      currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+      timezone: z.string().min(1).max(80).optional(),
+    }).refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ message: 'Invalid business profile', errors: parsed.error.flatten() });
+    }
+    if (parsed.data.timezone) {
+      try {
+        new Intl.DateTimeFormat('en', { timeZone: parsed.data.timezone });
+      } catch {
+        return res.status(400).json({ message: 'Invalid business timezone.' });
+      }
+    }
+
+    const fields = Object.entries(parsed.data);
+    if (fields.some(([key]) => !BUSINESS_COLUMNS.has(key))) {
+      return res.status(400).json({ message: 'Invalid business profile' });
+    }
+    const businessId = req.user.business_id;
+    try {
+      await database.transaction(async (tx) => {
+        const assignments = fields.map(([key], index) => `${key} = $${index + 1}`).join(', ');
+        await tx.query(
+          `UPDATE businesses SET ${assignments}, updated_at = CURRENT_TIMESTAMP WHERE id = $${fields.length + 1}`,
+          [...fields.map(([, value]) => value), businessId],
+        );
+        await tx.query(
+          `INSERT INTO audit_logs (id, business_id, actor_id, action, details)
+           VALUES ($1, $2, $3, 'business.updated', $4::jsonb)`,
+          [randomUUID(), businessId, req.user.id, JSON.stringify({ fields: fields.map(([key]) => key) })],
+        );
+      });
+      const result = await database.query(BUSINESS_PROFILE_SQL, [businessId]);
+      if (!result.rows[0]) return res.status(404).json({ message: 'Business not found' });
+      const { logo_data_url: logoDataUrl, ...profile } = result.rows[0];
+      return res.json({ ...profile, logoDataUrl: logoDataUrl || null });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  mountPostgresPosRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresAccountRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresPurchaseRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresOperationsRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresPaymentRoutes(app, { database, authRequired, requirePermission, env });
+  mountPostgresCatalogRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresTenantRoutes(app, { database, authRequired, requirePermission, env });
+  mountPostgresOfflineRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresIntegrationRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresApiKeyRoutes(app, { database, authRequired, requirePermission });
+  mountPostgresReportRoutes(app, { database, authRequired, requirePermission });
+
+  app.get('/api/capabilities', (req, res) => res.json({
+    backend: 'postgresql-slice',
+    supported: [
+      'auth.register', 'auth.login', 'auth.session', 'business.profile',
+      'branches.list', 'branches.create', 'branches.update', 'branches.detail',
+      'branches.sales', 'branches.inventory',
+      'staff.list', 'staff.create', 'staff.update', 'staff.detail',
+      'staff.roles', 'staff.activity', 'staff.sales',
+      'customers.list', 'customers.create', 'customers.update', 'customers.detail', 'customers.purchases',
+      'settings.read', 'settings.receipt.read/update', 'categories.list/create/update/delete',
+      'products.list/detail/create/update',
+      'inventory.list', 'inventory.adjust', 'inventory.transfers.list/create',
+      'expenses.list/create', 'checkout.config', 'checkout.branches',
+      'orders.create', 'orders.list', 'orders.fulfilment', 'returns.create/list/resolve',
+      'inventory.damaged.list/create', 'inventory.history', 'payments.list',
+      'payments.detail', 'payments.providers', 'payments.mock-initiation',
+      'payments.manual-confirm.test-only', 'payments.verification.test-only',
+      'payments.mock-webhook.test-only', 'settings.bank-accounts', 'payments.transfer-destinations',
+      'reports.sales/products/inventory/payments/refunds/expenses',
+      'reports.analytics/branches/branch-performance/profit-and-loss/profit-loss/cashiers/cashier-performance',
+      'dashboard',
+      'suppliers.create/list/update',
+      'purchases.create/list/detail/receive',
+      'products.variations.list/create/update/deactivate', 'barcodes.list/update',
+      'receipts.list/detail/share', 'receipts.public-token-lookup',
+      'notifications.list/mark-read/mark-all-read',
+      'support-tickets.list/create/update', 'announcements.list/create',
+      'offline.status/errors/sync-history/sales', 'offline.cash-sale-sync',
+      'integrations.list/detail/metadata/mappings/history/queue-sync/retry-failed',
+      'developer-api-keys.list/create/revoke',
+    ],
+    unsupported: [
+      'offline non-cash sales and conflict-resolution workflows',
+      'integration provider connect/test, credential handling, actual synchronization workers, and provider webhook processing',
+      'support-ticket administration/assignment, announcement update/delete',
+      'profile and staff-specific activity history',
+      'GET/DELETE /api/suppliers/:supplierId',
+      'business logo upload and generic/workspace/discount/notification/payment-method settings routes',
+      'GET /api/transactions and GET /api/transactions/:transactionId',
+      'Bachs provisioning/retry, payout readiness, payout destinations/requests/transactions/status, and production webhooks',
+      'real-provider payment initiation/confirmation/verification, production manual confirmation, and refund disbursement',
+      'only synthetic payment initiation/confirmation/verification and synthetic mock webhooks are available',
+    ],
+  }));
+  app.use((req, res) => res.status(404).json({
+    message: 'This route is not available in the current PostgreSQL API slice.',
+    capabilities: '/api/capabilities',
+  }));
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    // Driver errors and SQL are intentionally not returned to callers.
+    return res.status(500).json({ message: 'Internal server error' });
+  });
+
+  return app;
+}
+
+module.exports = { createPostgresApp, sanitizeUser };

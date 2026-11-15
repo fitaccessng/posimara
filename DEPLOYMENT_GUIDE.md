@@ -1,12 +1,46 @@
 # Deployment guide
 
-1. Configure environment variables in `backend/.env`.
-2. Set a strong JWT secret.
-3. Provision a new or existing SQLite database path. On startup, the backend creates the schema and applies migrations without inserting business data or resetting existing records.
-4. Run the backend using `npm start`.
-5. Build the frontend with `npm run build`.
-6. Serve the built frontend or use a host configured for static assets. Register the first owner through the application.
+1. Set a strong `JWT_SECRET`. The SQLite server reads `backend/.env`; PostgreSQL commands read `DATABASE_URL`, `JWT_SECRET`, and other settings from the process environment.
+2. The default backend (`npm start`) uses SQLite and provisions its schema without inserting business data or resetting records. Set `DATABASE_PATH` when a non-default SQLite file is needed. It rejects `DATABASE_URL` rather than silently using SQLite.
+3. The PostgreSQL API is a separate, limited application entry point. Start it with `npm run start:postgres`; it checks connectivity and applies PostgreSQL migrations before listening. The root command forwards to `backend/start:postgres`. Set the deployment's startup command explicitly; `npm start` still selects SQLite.
+4. Build the frontend with `npm run build`.
+5. Serve the built frontend or use a host configured for static assets. Register the first owner through the application.
 
 Use HTTPS and keep secrets out of source control.
 
 There is no sample-data seed command or default owner account. Review and back up any pre-existing database before making manual data changes; do not wipe it as part of deployment.
+
+## PostgreSQL support and SQLite data migration
+
+PostgreSQL support is wired through an explicit API entry point (`npm run
+start:postgres`). It includes asynchronous queries, transactions, versioned
+PostgreSQL schema migrations, and the partial route set listed by
+`GET /api/capabilities`. Receipt lookup/sharing, catalog variations/barcodes,
+cash-only offline sale sync, and some tenant/admin routes are included.
+Integrations only store metadata/mappings/history and queue sync requests; they
+do not connect to providers or perform synchronization. The SQLite API remains
+the default and is not silently redirected to PostgreSQL.
+
+The PostgreSQL API is **not yet full feature parity** with the SQLite backend.
+Dashboard and several reports, many settings/admin routes, non-cash offline
+workflows, provider-backed payments, production webhooks, integration
+transports/workers, and Bachs payout operations remain unavailable. Passing
+synthetic tests does not establish compatibility with a real PostgreSQL server.
+Do not deploy the full POS product on PostgreSQL until the remaining routes are
+ported and the PostgreSQL suite has been run against an isolated PostgreSQL
+instance.
+
+Existing SQLite data can be migrated with the explicit, one-time importer:
+
+```sh
+npm run migrate:postgres -- --source /absolute/path/to/your-backup.db --plan
+npm run migrate:postgres -- --source /absolute/path/to/your-backup.db
+```
+
+The plan is values-free and does not connect to PostgreSQL. The import requires
+a dedicated empty target, rotated credentials supplied through the process
+environment, an interactive typed confirmation, and a verified source backup.
+It is not automatic at startup. See
+[SQLite-to-PostgreSQL migration instructions](./POSTGRES_DATA_MIGRATION.md)
+for encryption-key requirements, safeguards, and table coverage. No local or
+hosted database was accessed to validate this repository change.

@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "node --watch server.js",
     "start": "node server.js",
-    "test": "node --test tests/*.test.js"
+    "start:postgres": "node postgres-server.js",
+    "migrate:postgres": "node migrate-sqlite-to-postgres.js",
+    "test": "node run-tests.js"
   }
 }

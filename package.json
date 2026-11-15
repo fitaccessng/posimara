@@ -7,7 +7,9 @@
     "dev": "concurrently \"npm run dev --prefix backend\" \"npm run dev --prefix frontend\"",
     "build": "npm run build --prefix frontend",
     "test": "npm test --prefix backend",
-    "start": "node backend/server.js"
+    "start": "node backend/server.js",
+    "start:postgres": "npm run start:postgres --prefix backend",
+    "migrate:postgres": "node backend/migrate-sqlite-to-postgres.js"
   },
   "keywords": [
     "pos",
@@ -27,6 +29,7 @@
     "express-rate-limit": "^8.7.3",
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
+    "pg": "^8.23.1",
     "qrcode": "^1.0.1",
     "uuid": "^14.0.3",
     "zod": "^4.6.7"

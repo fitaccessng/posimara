@@ -16,7 +16,13 @@ const dns = require('node:dns/promises');
 const https = require('node:https');
 const net = require('node:net');
 const { z } = require('zod');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+// Tests provide their own isolated environment. In particular, never load a
+// developer's local .env while running the test suite.
+if (process.env.NODE_ENV !== 'test' && process.env.SKIP_DOTENV !== '1') {
+  require('dotenv').config({ path: path.join(__dirname, '.env') });
+}
+const { assertSupportedDatabaseConfiguration } = require('./database-config');
+assertSupportedDatabaseConfiguration();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
