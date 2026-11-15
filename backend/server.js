@@ -3860,6 +3860,7 @@ app.post('/api/announcements', authRequired, requirePermission('settings.manage'
 
 app.get('/api/dashboard', authRequired, (req, res) => {
   const businessId = fromBusiness(req);
+  const businessName = db.prepare('SELECT name FROM businesses WHERE id = ?').get(businessId)?.name || '';
   const today = new Date().toISOString().slice(0, 10);
 
   const salesToday = db.prepare(
@@ -3879,6 +3880,7 @@ app.get('/api/dashboard', authRequired, (req, res) => {
   ).all(businessId);
 
   res.json({
+    businessName,
     salesToday: formatMoney(salesToday),
     transactionCount: Number(transactions),
     grossProfit: formatMoney(products.reduce((sum, item) => sum + (item.quantity * (item.selling_price - item.cost_price)), 0)),

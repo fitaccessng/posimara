@@ -49,6 +49,9 @@ test('business APIs scope records and support inventory, customer, receipt, sett
     const initialBusiness = await request(server, '/api/business', { headers: businessAuth });
     assert.equal(initialBusiness.response.status, 200);
     assert.equal(initialBusiness.body.name, businessName);
+    const businessDashboard = await request(server, '/api/dashboard', { headers: businessAuth });
+    assert.equal(businessDashboard.response.status, 200);
+    assert.equal(businessDashboard.body.businessName, businessName);
     const businessProfile = await request(server, '/api/business', {
       method: 'PATCH',
       headers: businessAuth,
