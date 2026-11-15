@@ -16,6 +16,7 @@ const dns = require('node:dns/promises');
 const https = require('node:https');
 const net = require('node:net');
 const { z } = require('zod');
+const { mountFrontend } = require('./frontend');
 // Tests provide their own isolated environment. In particular, never load a
 // developer's local .env while running the test suite.
 if (process.env.NODE_ENV !== 'test' && process.env.SKIP_DOTENV !== '1') {
@@ -8841,6 +8842,10 @@ app.get('/api/offline/sync', authRequired, requirePermission('orders.view'), (re
 app.get('/api/offline/sales', authRequired, requirePermission('orders.view'), (req, res) => {
   res.json(listOrders(fromBusiness(req)).filter((order) => order.source === 'offline'));
 });
+
+if (process.env.NODE_ENV === 'production') {
+  mountFrontend(app, path.join(__dirname, '../frontend/dist'));
+}
 
 app.use((error, req, res, next) => {
   console.error(error);

@@ -6,6 +6,13 @@
 4. Build the frontend with `npm run build`.
 5. Serve the built frontend or use a host configured for static assets. Register the first owner through the application.
 
+For an all-in-one Node deployment, set `NODE_ENV=production`; the backend serves
+the built `frontend/dist` files and routes frontend paths to the application
+shell. Build the frontend before starting the backend. Keep the SQLite database
+on persistent storage by setting `DATABASE_PATH` to a durable volume path. On
+DockHive, use a persistent Pod for this SQLite deployment rather than app
+hosting, which does not preserve local database files.
+
 Use HTTPS and keep secrets out of source control.
 
 There is no sample-data seed command or default owner account. Review and back up any pre-existing database before making manual data changes; do not wipe it as part of deployment.
