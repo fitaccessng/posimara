@@ -8,6 +8,8 @@
     "start": "node server.js",
     "start:postgres": "node postgres-server.js",
     "migrate:postgres": "node migrate-sqlite-to-postgres.js",
+    "platform-admin:bootstrap": "node scripts/bootstrap-platform-admin.js",
+    "platform-admin:bootstrap-pod": "node scripts/bootstrap-platform-admin-pod.js",
     "test": "node run-tests.js"
   }
 }

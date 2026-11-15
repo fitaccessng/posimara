@@ -17,6 +17,9 @@ const https = require('node:https');
 const net = require('node:net');
 const { z } = require('zod');
 const { mountFrontend } = require('./frontend');
+const {
+  ensurePlatformSchema, enforceFeature, installPlatformAdminRoutes,
+} = require('./platform-admin');
 // Tests provide their own isolated environment. In particular, never load a
 // developer's local .env while running the test suite.
 if (process.env.NODE_ENV !== 'test' && process.env.SKIP_DOTENV !== '1') {
@@ -402,7 +405,7 @@ function requirePermission(permission) {
       return res.status(403).json({ message: `You do not have permission to ${permission}` });
     }
 
-    return next();
+    return enforceFeature(db, permission)(req, res, next);
   };
 }
 
@@ -1386,6 +1389,7 @@ function serializeRefund(refund) {
 function generateToken(user) {
   return jwt.sign(
     {
+      token_type: 'business_user',
       id: user.id,
       business_id: user.business_id,
       email: user.email,
@@ -1474,6 +1478,9 @@ function authRequired(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.token_type === 'platform_admin') {
+      return res.status(401).json({ message: 'Invalid business user session' });
+    }
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(decoded.id);
 
     if (!user) {
@@ -1722,6 +1729,7 @@ function createTables() {
   `;
 
   db.exec(schema);
+  ensurePlatformSchema(db);
 }
 
 // Additive migrations are intentionally separate from the original schema so existing
@@ -2562,9 +2570,12 @@ morgan.token('redacted-url', (req) => req.originalUrl
 app.use(morgan(':method :redacted-url :status :res[content-length] - :response-time ms'));
 
 createTables();
+installPlatformAdminRoutes(app, db, JWT_SECRET);
 runMigrations();
-startIntegrationSyncWorker();
-startBachsAccountWorker();
+if (process.env.SKIP_BACKGROUND_WORKERS !== '1') {
+  startIntegrationSyncWorker();
+  startBachsAccountWorker();
+}
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, message: 'POS.IMARA backend is running', time: new Date().toISOString() });

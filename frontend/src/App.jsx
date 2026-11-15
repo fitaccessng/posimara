@@ -113,6 +113,7 @@ const ContactSupport = page(() => import('./pages/standalone/ContactSupport.jsx'
 const NotificationsPage = page(() => import('./pages/NotificationInbox.jsx'));
 const TransactionIdRedirect = page(() => import('./pages/standalone/TransactionIdRedirect.jsx'));
 const RefundIdRedirect = page(() => import('./pages/standalone/RefundIdRedirect.jsx'));
+const PlatformAdminApp = page(() => import('./admin/AdminApp.jsx'));
 
 function AppRoutes() {
   const { signIn } = useSession();
@@ -121,6 +122,7 @@ function AppRoutes() {
   return (
     <Suspense fallback={<PageSkeleton />}>
     <Routes>
+      <Route path="/admin/*" element={<PlatformAdminApp />} />
       <Route path="/" element={<HomeRoute />} />
       <Route element={<SignedOutBoundary />}>
         <Route path="/login" element={<Login onAuth={handleAuth} />} />
