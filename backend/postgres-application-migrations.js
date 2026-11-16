@@ -698,6 +698,15 @@ const APPLICATION_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 8,
+    name: 'open-market-product-prices',
+    async up(tx) {
+      await tx.query('ALTER TABLE products ADD COLUMN open_market BOOLEAN NOT NULL DEFAULT FALSE');
+      await tx.query('ALTER TABLE products ADD COLUMN minimum_price BIGINT NOT NULL DEFAULT 0 CHECK (minimum_price >= 0)');
+      await tx.query('ALTER TABLE products ADD COLUMN maximum_price BIGINT NOT NULL DEFAULT 0 CHECK (maximum_price >= 0)');
+    },
+  },
 ];
 
 module.exports = { APPLICATION_MIGRATIONS };

@@ -49,17 +49,32 @@ export function CheckoutPage() {
   const [online, setOnline] = useState(navigator.onLine);
   const [usingCachedData, setUsingCachedData] = useState(false);
   const cart = state?.cart || EMPTY_CART;
+  const [openMarketPrices, setOpenMarketPrices] = useState(() => Object.fromEntries(
+    cart.filter((item) => item.open_market || item.openMarket)
+      .map((item) => [item.id, String(item.selling_price)]),
+  ));
   const pricedCart = useMemo(() => cart.map((item) => {
     const current = currentProducts.find((product) => product.id === item.id);
-    return current ? { ...item, ...current, quantity: item.quantity } : item;
-  }), [cart, currentProducts]);
+    const merged = current ? { ...item, ...current, quantity: item.quantity } : item;
+    return merged.open_market || merged.openMarket
+      ? { ...merged, selling_price: openMarketPrices[item.id] ?? merged.selling_price }
+      : merged;
+  }), [cart, currentProducts, openMarketPrices]);
   const totals = useMemo(
     () => calculateTotals(pricedCart, taxPolicy, discountType, discountValue),
     [pricedCart, taxPolicy, discountType, discountValue],
   );
   const discountInvalid = totals.discountCents > totals.subtotalCents;
+  const openMarketPriceInvalid = pricedCart.some((item) => {
+    if (!(item.open_market || item.openMarket)) return false;
+    const price = Number(item.selling_price);
+    return !Number.isFinite(price)
+      || price < Number(item.minimum_price)
+      || price > Number(item.maximum_price);
+  });
   const availableMethods = online ? paymentMethods : paymentMethods.filter((option) => option.value === 'cash');
-  const ready = canCreateOrders && Boolean(taxPolicy) && availableMethods.length > 0 && !saving && Boolean(cart.length) && !discountInvalid;
+  const ready = canCreateOrders && Boolean(taxPolicy) && availableMethods.length > 0 && !saving
+    && Boolean(cart.length) && !discountInvalid && !openMarketPriceInvalid;
 
   useEffect(() => {
     publishCustomerDisplay({
@@ -214,7 +229,11 @@ export function CheckoutPage() {
           branchId,
           paymentMethod: method,
           discount,
-          items: cart.map((item) => ({ productId: item.id, quantity: item.quantity })),
+          items: pricedCart.map((item) => ({
+            productId: item.id,
+            quantity: item.quantity,
+            ...((item.open_market || item.openMarket) ? { unitPrice: Number(item.selling_price) } : {}),
+          })),
         }),
       });
       if (method === 'cash') {
@@ -344,6 +363,7 @@ export function CheckoutPage() {
           {!online && <p className="solo-alert" role="status">Offline sale mode is cash-only. The basket and branch are saved locally; the server will validate current prices and stock when synchronization succeeds. No customer details or card/bank credentials are stored in the local queue.</p>}
           {error && <p className="solo-alert" role="alert">{error}</p>}
           {discountInvalid && <p className="solo-alert" role="alert">Discount cannot exceed the order subtotal.</p>}
+          {openMarketPriceInvalid && <p className="solo-alert" role="alert">Enter a valid price within each open-market product’s minimum and maximum.</p>}
           <p className="checkout-capability-note">
             {method === 'cash'
               ? 'Cash sales are recorded as paid when submitted.'
@@ -358,7 +378,25 @@ export function CheckoutPage() {
         <aside className="checkout-summary">
           <p className="solo-kicker">Order summary</p>
           <h2>{cart.length ? `${cart.length} line items` : 'No basket yet'}</h2>
-          {pricedCart.map((item) => <div className="summary-row" key={item.id}><span>{item.quantity} × {item.name}</span><b>{money(Number(item.selling_price) * item.quantity)}</b></div>)}
+          {pricedCart.map((item) => <div className="summary-row" key={item.id}>
+            <span>{item.quantity} × {item.name}{(item.open_market || item.openMarket) && <small style={{ display: 'block', color: 'var(--muted)' }}>Open-market price · {money(item.minimum_price)}–{money(item.maximum_price)}</small>}</span>
+            {(item.open_market || item.openMarket)
+              ? <label style={{ display: 'grid', gap: 4, minWidth: 120 }}>
+                <span className="sr-only">Unit price for {item.name}</span>
+                <input
+                  type="number"
+                  aria-label={`Unit price for ${item.name}`}
+                  min={item.minimum_price}
+                  max={item.maximum_price}
+                  step=".01"
+                  value={openMarketPrices[item.id] ?? item.selling_price}
+                  onChange={(event) => setOpenMarketPrices((prices) => ({ ...prices, [item.id]: event.target.value }))}
+                  inputMode="decimal"
+                />
+                <b>{money(Number(item.selling_price) * item.quantity)}</b>
+              </label>
+              : <b>{money(Number(item.selling_price) * item.quantity)}</b>}
+          </div>)}
           <div className="summary-row summary-sub"><span>Subtotal</span><span>{money(totals.subtotalCents / 100)}</span></div>
           {totals.discountCents > 0 && <div className="summary-row summary-sub"><span>Discount</span><span>−{money(totals.discountCents / 100)}</span></div>}
           <div className="summary-row summary-sub">

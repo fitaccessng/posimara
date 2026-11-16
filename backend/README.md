@@ -267,8 +267,10 @@ compatibility, and real-store response behavior remain unverified without creden
 
 The authenticated POS catalog returns current branch-available stock. Barcode
 and SKU searches are resolved against that catalog, while `POST /api/orders`
-re-reads each product's price and branch inventory in a transaction. The client
-must send product IDs and quantities, not unit prices or totals.
+re-reads each product's price and branch inventory in a transaction. Fixed-price
+products accept product IDs and quantities only. Open-market items additionally
+require a `unitPrice` within the product's configured minimum and maximum; the
+server enforces those bounds and calculates the order totals.
 
 `GET /api/checkout/config` returns the business tax policy and whether the
 authenticated role may discount. Save a tax policy with
@@ -676,6 +678,9 @@ rejection, and payout gating; no real Bachs account or secret is used.
   quantity, minStock? }` contract and also accepts `selling_price`/`price`,
   `cost_price`/`cost`, `initialStock`/`initial_stock`/`stock`, and `min_stock`.
   Numeric strings from form-based catalog clients are normalized before validation.
+  Set `openMarket: true` with `minimumPrice` and `maximumPrice` to allow a
+  checkout price between those bounds. Product image uploads accept PNG, JPEG,
+  or WebP files up to 512 KB.
 - `POST /api/inventory/adjustments` accepts `{ productId, branchId?, quantity,
   reason? }`, where `quantity` is a signed delta. `quantityDelta` and `change` are
   accepted aliases. A successful adjustment updates branch inventory and the catalog

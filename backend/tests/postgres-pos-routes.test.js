@@ -207,13 +207,15 @@ class PosFakeDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (q.startsWith('insert into products')) {
-      const [id, businessId, branchId, name, description, sku, barcode, category, image, price, cost, quantity, minStock] = values;
+      const [id, businessId, branchId, name, description, sku, barcode, category, image, price, cost,
+        quantity, minStock, openMarket, minimumPrice, maximumPrice] = values;
       if ([...state.products.values()].some((p) => p.business_id === businessId && (p.sku.toLowerCase() === sku.toLowerCase() || p.barcode === barcode))) {
         throw Object.assign(new Error('duplicate key'), { code: '23505' });
       }
       const row = {
         id, business_id: businessId, branch_id: branchId, name, description, sku, barcode, category, image,
         selling_price: price, cost_price: cost, quantity, min_stock: minStock, status: 'active',
+        open_market: openMarket, minimum_price: minimumPrice, maximum_price: maximumPrice,
       };
       state.products.set(id, row);
       return { rows: [{ ...row }], rowCount: 1 };
@@ -246,6 +248,16 @@ class PosFakeDatabase {
       const row = state.products.get(values[1]);
       if (row) row.quantity -= values[0];
       return { rows: [], rowCount: row ? 1 : 0 };
+    }
+    if (q.startsWith('update products set') && q.includes(' returning *')) {
+      const row = state.products.get(values[values.length - 2]);
+      if (!row || row.business_id !== values[values.length - 1]) return { rows: [], rowCount: 0 };
+      const assignments = q.slice('update products set '.length).split(',updated_at=')[0].split(',');
+      for (const [index, assignment] of assignments.entries()) {
+        const [column] = assignment.split('=');
+        row[column] = values[index];
+      }
+      return { rows: [{ ...row }], rowCount: 1 };
     }
     if (q.startsWith('update inventory set quantity=quantity-$1')) {
       const row = [...state.inventory.values()].find((item) => item.id === values[1]);
@@ -413,5 +425,35 @@ test('PostgreSQL branch/staff/catalog/inventory/checkout/order routes persist tr
     assert.equal(insufficient.response.status, 409);
     assert.equal(database.state.orders.size, 2, 'failed checkout must roll back order writes');
     assert.equal([...database.state.inventory.values()][0].quantity, 3);
+
+    const market = await call('/api/products', 'POST', {
+      name: 'Open-market item', sku: 'MARKET-1', barcode: 'MARKET-BAR-1',
+      sellingPrice: 10, costPrice: 4, quantity: 3, minStock: 1,
+      openMarket: true, minimumPrice: 5, maximumPrice: 15,
+    });
+    assert.equal(market.response.status, 201);
+    assert.equal(market.body.minimum_price, 5);
+    assert.equal(market.body.maximum_price, 15);
+    assert.equal(market.body.open_market, true);
+
+    const updatedMarket = await call(`/api/products/${market.body.id}`, 'PATCH', {
+      sellingPrice: 11, minimumPrice: 6, maximumPrice: 16,
+    });
+    assert.equal(updatedMarket.response.status, 200);
+    assert.equal(updatedMarket.body.minimum_price, 6);
+    assert.equal(updatedMarket.body.maximum_price, 16);
+
+    const marketSale = await call('/api/orders', 'POST', {
+      items: [{ productId: market.body.id, quantity: 1, unitPrice: 12.5 }],
+      paymentMethod: 'cash',
+    });
+    assert.equal(marketSale.response.status, 201);
+    assert.equal(database.state.orderItems.at(-1).unit_price, 1250);
+
+    const outsideRange = await call('/api/orders', 'POST', {
+      items: [{ productId: market.body.id, quantity: 1, unitPrice: 17 }],
+      paymentMethod: 'cash',
+    });
+    assert.equal(outsideRange.response.status, 400);
   });
 });

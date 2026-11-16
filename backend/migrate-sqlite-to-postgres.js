@@ -50,7 +50,7 @@ const TABLES = [
   table('users', 'id business_id name email password_hash role status created_at updated_at auth_version', ['auth', 'staff']),
   table('branches', 'id business_id name address is_active created_at updated_at phone email contact_name', ['branches', 'checkout']),
   table('categories', 'id business_id name created_at updated_at', ['categories']),
-  table('products', 'id business_id branch_id name description sku barcode category image selling_price cost_price quantity min_stock status created_at updated_at parent_product_id variation_type variation_value variation_type2 variation_value2', ['products', 'checkout', 'inventory']),
+  table('products', 'id business_id branch_id name description sku barcode category image selling_price cost_price quantity min_stock status created_at updated_at parent_product_id variation_type variation_value variation_type2 variation_value2 open_market minimum_price maximum_price', ['products', 'checkout', 'inventory']),
   table('staff_members', 'id business_id user_id role status created_by created_at updated_at branch_scope_enabled', ['staff', 'authorization']),
   table('audit_logs', 'id business_id actor_id action details created_at', ['audit']),
   table('customers', 'id business_id name phone email address notes created_at updated_at', ['customers']),
@@ -253,6 +253,9 @@ function normalizedRow(table, row, env) {
     value.image ??= '';
     value.min_stock ??= 5;
     value.status ??= 'active';
+    value.open_market = toBoolean(value.open_market, false);
+    value.minimum_price ??= 0;
+    value.maximum_price ??= 0;
   }
   if (table === 'audit_logs') value.details = JSON.stringify(parseJson(value.details, {}));
   if (table === 'business_settings') value.setting_value = JSON.stringify(parseJson(value.setting_value, null, true));

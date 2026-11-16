@@ -2,7 +2,6 @@ import "../core-pages.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Barcode, Package, Search, ShoppingCart, Trash2 } from 'lucide-react';
-import { BrowserMultiFormatReader } from '@zxing/browser';
 import { money, request } from "../CoreBusinessShared.jsx";
 import { useContext } from 'react';
 import { SessionContext } from '../../session-context.js';
@@ -42,12 +41,6 @@ export function PointOfSalePage() {
           return totals;
         }, {}));
     };
-    Promise.all([
-      import('./CheckoutPage.jsx'),
-      import('./OfflineSales.jsx'),
-    ]).catch((cause) => {
-      if (active) setError(`Offline checkout screens could not be prepared: ${cause.message}`);
-    });
     request('/products').then(async (rows) => {
       if (!active) return;
       setProducts(rows);
@@ -159,26 +152,29 @@ export function PointOfSalePage() {
     if (!cameraOpen) return undefined;
     let active = true;
     let controls;
-    const reader = new BrowserMultiFormatReader();
-    reader.decodeFromConstraints(
-      { audio: false, video: { facingMode: { ideal: 'environment' } } },
-      videoRef.current,
-      (result) => {
-        if (!active || !result) return;
-        const scanned = result.getText().trim().toLowerCase();
-        const product = products.find((item) => (
-          String(item.barcode || '').toLowerCase() === scanned
-          || String(item.sku || '').toLowerCase() === scanned
-        ));
-        if (!product) {
-          setCameraError(`No active product matches barcode "${result.getText()}".`);
-          return;
-        }
-        add(product);
-        setCameraOpen(false);
-        setCameraError('');
-      },
-    ).then((nextControls) => {
+    import('@zxing/browser').then(({ BrowserMultiFormatReader }) => {
+      if (!active) return undefined;
+      return new BrowserMultiFormatReader().decodeFromConstraints(
+        { audio: false, video: { facingMode: { ideal: 'environment' } } },
+        videoRef.current,
+        (result) => {
+          if (!active || !result) return;
+          const scanned = result.getText().trim().toLowerCase();
+          const product = products.find((item) => (
+            String(item.barcode || '').toLowerCase() === scanned
+            || String(item.sku || '').toLowerCase() === scanned
+          ));
+          if (!product) {
+            setCameraError(`No active product matches barcode "${result.getText()}".`);
+            return;
+          }
+          add(product);
+          setCameraOpen(false);
+          setCameraError('');
+        },
+      );
+    }).then((nextControls) => {
+      if (!nextControls) return;
       controls = nextControls;
       if (!active) controls.stop();
     }).catch((cause) => {

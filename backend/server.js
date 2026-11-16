@@ -17,6 +17,7 @@ const https = require('node:https');
 const net = require('node:net');
 const { z } = require('zod');
 const { mountFrontend } = require('./frontend');
+const { isValidProductImage } = require('./product-validation');
 const {
   ensurePlatformSchema, enforceFeature, installPlatformAdminRoutes,
 } = require('./platform-admin');
@@ -2489,6 +2490,30 @@ function runMigrations() {
       INSERT INTO schema_migrations (version) VALUES (27);
     `);
   })();
+  if (!isApplied(28)) db.transaction(() => {
+    const productColumns = db.prepare('PRAGMA table_info(products)').all().map((column) => column.name);
+    if (!productColumns.includes('open_market')) {
+      db.exec('ALTER TABLE products ADD COLUMN open_market INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!productColumns.includes('minimum_price')) {
+      db.exec('ALTER TABLE products ADD COLUMN minimum_price INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!productColumns.includes('maximum_price')) {
+      db.exec('ALTER TABLE products ADD COLUMN maximum_price INTEGER NOT NULL DEFAULT 0');
+    }
+    db.exec(`
+      DROP TRIGGER IF EXISTS integration_enqueue_product_update;
+      CREATE TRIGGER integration_enqueue_product_update
+      AFTER UPDATE OF name,description,sku,barcode,category,image,selling_price,cost_price,quantity,min_stock,status,
+        open_market,minimum_price,maximum_price ON products BEGIN
+        INSERT INTO integration_sync_events(id,business_id,integration_id,event_type,entity_type,entity_id)
+        SELECT lower(hex(randomblob(16))), NEW.business_id, i.id, 'product.upsert', 'product', NEW.id
+        FROM integrations i WHERE i.business_id=NEW.business_id AND i.status IN ('configured','connected')
+          AND i.credentials_encrypted IS NOT NULL;
+      END;
+    `);
+    db.exec('INSERT INTO schema_migrations (version) VALUES (28)');
+  })();
 }
 
 function listProducts(businessId, search = '') {
@@ -2509,8 +2534,11 @@ function listProducts(businessId, search = '') {
 
   return rows.map((item) => ({
     ...item,
+    image: item.image?.startsWith('data:') ? '' : item.image,
     selling_price: formatMoney(item.selling_price),
     cost_price: formatMoney(item.cost_price),
+    minimum_price: formatMoney(item.minimum_price),
+    maximum_price: formatMoney(item.maximum_price),
   }));
 }
 
@@ -4229,25 +4257,37 @@ app.get('/api/checkout/branches', authRequired, requirePermission('orders.create
   });
 });
 
-const productCreateSchema = z.object({
+const productCreateFields = z.object({
   name: z.string().trim().min(2).max(200),
   description: z.string().default(''),
   sku: z.string().default(''),
   barcode: z.string().default(''),
   category: z.string().default('General'),
-  image: z.string().optional(),
+  image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
   sellingPrice: z.number().finite().min(0).max(1000000000),
   costPrice: z.number().finite().min(0).max(1000000000),
   quantity: z.number().int().min(0).max(1000000000),
   minStock: z.number().int().min(0).max(1000000000).optional(),
+  openMarket: z.boolean().default(false),
+  minimumPrice: z.number().finite().min(0).max(1000000000).default(0),
+  maximumPrice: z.number().finite().min(0).max(1000000000).default(0),
 });
-const bulkProductCreateSchema = productCreateSchema.extend({
+const validOpenMarketPrice = (product) => !product.openMarket
+  || (product.minimumPrice <= product.sellingPrice
+    && product.sellingPrice <= product.maximumPrice
+    && product.minimumPrice <= product.maximumPrice);
+const openMarketPriceMessage = {
+  message: 'Open-market prices must satisfy minimum price ≤ selling price ≤ maximum price.',
+  path: ['minimumPrice'],
+};
+const productCreateSchema = productCreateFields.refine(validOpenMarketPrice, openMarketPriceMessage);
+const bulkProductCreateSchema = productCreateFields.extend({
   image: z.string().url('Image must be a valid HTTP or HTTPS URL.')
     .refine((value) => ['http:', 'https:'].includes(new URL(value).protocol), {
       message: 'Image URL must use http or https.',
     })
     .optional(),
-});
+}).refine(validOpenMarketPrice, openMarketPriceMessage);
 
 function normalizeProductCreateBody(value) {
   const body = value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {};
@@ -4462,13 +4502,16 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
   const productBranchId = getDefaultBranchId(fromBusiness(req));
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO products (id, business_id, branch_id, name, description, sku, barcode, category, image, selling_price, cost_price, quantity, min_stock, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`
+      `INSERT INTO products (id, business_id, branch_id, name, description, sku, barcode, category, image,
+        selling_price, cost_price, quantity, min_stock, status, open_market, minimum_price, maximum_price)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
     ).run(
       id, fromBusiness(req), productBranchId, product.name, product.description,
       product.sku || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`,
       product.barcode || `BAR-${randomUUID().slice(0, 8).toUpperCase()}`,
-      product.category, product.image || '', toCents(product.sellingPrice), toCents(product.costPrice), product.quantity, product.minStock
+      product.category, product.image || '', toCents(product.sellingPrice), toCents(product.costPrice),
+      product.quantity, product.minStock, product.openMarket ? 1 : 0,
+      toCents(product.minimumPrice), toCents(product.maximumPrice),
     );
     db.prepare(
       'INSERT INTO inventory (id, business_id, product_id, branch_id, quantity, reserved) VALUES (?, ?, ?, ?, ?, ?)'
@@ -4490,6 +4533,8 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
     ...created,
     selling_price: formatMoney(created.selling_price),
     cost_price: formatMoney(created.cost_price),
+    minimum_price: formatMoney(created.minimum_price),
+    maximum_price: formatMoney(created.maximum_price),
   });
 });
 
@@ -4546,14 +4591,18 @@ app.post('/api/orders', authRequired, requirePermission('orders.create'), (req, 
   }
   if (req.body && ['subtotal', 'tax', 'total'].some((key) => Object.hasOwn(req.body, key))
     || (Array.isArray(req.body?.items) && req.body.items.some((item) => item
-      && ['price', 'unitPrice', 'total'].some((key) => Object.hasOwn(item, key))))) {
+      && ['price', 'total'].some((key) => Object.hasOwn(item, key))))) {
     return res.status(400).json({ message: 'Order prices and totals are calculated by the server.' });
   }
   const schema = z.object({
     customerId: z.string().nullable().optional(),
     branchId: z.string().nullable().optional(),
     source: z.enum(['pos', 'online']).default('pos'),
-    items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().min(1).max(10000) })).min(1).max(200),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      quantity: z.number().int().min(1).max(10000),
+      unitPrice: z.number().finite().min(0).max(1000000000).optional(),
+    })).min(1).max(200),
     paymentMethod: z.enum(['cash', 'card', 'transfer', 'qr', 'ussd']).default('cash'),
     discount: z.discriminatedUnion('type', [
       z.object({ type: z.literal('fixed'), value: z.number().finite().min(0).max(1000000000) }).strict(),
@@ -4621,12 +4670,25 @@ app.post('/api/orders', authRequired, requirePermission('orders.create'), (req, 
       return res.status(404).json({ message: `Product ${item.productId} not found` });
     }
     if (product.status !== 'active') return res.status(409).json({ message: `${product.name} is not available for sale.` });
-    const lineTotal = product.selling_price * item.quantity;
+    const unitPrice = item.unitPrice === undefined ? product.selling_price : toCents(item.unitPrice);
+    if (product.open_market) {
+      if (item.unitPrice === undefined) {
+        return res.status(400).json({ message: `${product.name} requires a sale price.` });
+      }
+      if (unitPrice < product.minimum_price || unitPrice > product.maximum_price) {
+        return res.status(400).json({
+          message: `${product.name} must be priced between ${formatMoney(product.minimum_price)} and ${formatMoney(product.maximum_price)}.`,
+        });
+      }
+    } else if (unitPrice !== product.selling_price) {
+      return res.status(400).json({ message: `${product.name} does not allow a custom sale price.` });
+    }
+    const lineTotal = unitPrice * item.quantity;
     if (!Number.isSafeInteger(lineTotal) || !Number.isSafeInteger(subtotal + lineTotal)) {
       return res.status(400).json({ message: 'Order amount exceeds the supported precision.' });
     }
     subtotal += lineTotal;
-    itemLines.push({ product, item, lineTotal });
+    itemLines.push({ product, item, unitPrice, lineTotal });
   }
 
   let discountCents = 0;
@@ -4688,10 +4750,10 @@ app.post('/api/orders', authRequired, requirePermission('orders.create'), (req, 
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'pending')`
       ).run(orderId, businessId, orderBranchId, cashierId, customerId || null, orderNumber, source, subtotal, discountCents, tax, total);
 
-      for (const { product, item, inventoryEntry, lineTotal } of itemLines) {
+      for (const { product, item, unitPrice, inventoryEntry, lineTotal } of itemLines) {
        db.prepare(
         'INSERT INTO order_items (id, order_id, product_id, product_name, quantity, unit_price, total, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-       ).run(randomUUID(), orderId, product.id, product.name, item.quantity, product.selling_price, lineTotal, product.cost_price);
+       ).run(randomUUID(), orderId, product.id, product.name, item.quantity, unitPrice, lineTotal, product.cost_price);
 
        if (paymentMethod === 'cash') {
          db.prepare('UPDATE inventory SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(item.quantity, inventoryEntry.id);
@@ -7009,7 +7071,13 @@ app.delete('/api/categories/:categoryId', authRequired, requirePermission('produ
 app.get('/api/products/:productId', authRequired, requirePermission('products.view'), (req, res) => {
   const product = db.prepare('SELECT * FROM products WHERE id = ? AND business_id = ?').get(req.params.productId, fromBusiness(req));
   if (!product) return res.status(404).json({ message: 'Product not found' });
-  return res.json({ ...product, selling_price: formatMoney(product.selling_price), cost_price: formatMoney(product.cost_price) });
+  return res.json({
+    ...product,
+    selling_price: formatMoney(product.selling_price),
+    cost_price: formatMoney(product.cost_price),
+    minimum_price: formatMoney(product.minimum_price),
+    maximum_price: formatMoney(product.maximum_price),
+  });
 });
 
 app.patch('/api/products/:productId', authRequired, requirePermission('products.manage'), (req, res) => {
@@ -7019,10 +7087,13 @@ app.patch('/api/products/:productId', authRequired, requirePermission('products.
     sku: z.string().max(100).optional(),
     barcode: z.string().max(100).optional(),
     category: z.string().max(80).optional(),
-    image: z.string().max(2000).optional(),
+    image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
     sellingPrice: z.number().finite().min(0).optional(),
     costPrice: z.number().finite().min(0).optional(),
     minStock: z.number().int().min(0).optional(),
+    openMarket: z.boolean().optional(),
+    minimumPrice: z.number().finite().min(0).max(1000000000).optional(),
+    maximumPrice: z.number().finite().min(0).max(1000000000).optional(),
     status: z.enum(['active', 'inactive']).optional(),
   }).refine((value) => Object.keys(value).length > 0, 'At least one field is required');
   const parsed = schema.safeParse(req.body);
@@ -7030,6 +7101,15 @@ app.patch('/api/products/:productId', authRequired, requirePermission('products.
   const businessId = fromBusiness(req);
   const product = db.prepare('SELECT * FROM products WHERE id = ? AND business_id = ?').get(req.params.productId, businessId);
   if (!product) return res.status(404).json({ message: 'Product not found' });
+  const nextOpenMarket = parsed.data.openMarket ?? Boolean(product.open_market);
+  const nextMinimumPrice = parsed.data.minimumPrice ?? formatMoney(product.minimum_price);
+  const nextMaximumPrice = parsed.data.maximumPrice ?? formatMoney(product.maximum_price);
+  const nextSellingPrice = parsed.data.sellingPrice ?? formatMoney(product.selling_price);
+  if (nextOpenMarket && !(nextMinimumPrice <= nextSellingPrice
+    && nextSellingPrice <= nextMaximumPrice
+    && nextMinimumPrice <= nextMaximumPrice)) {
+    return res.status(400).json({ message: 'Open-market prices must satisfy minimum price ≤ selling price ≤ maximum price.' });
+  }
   if (parsed.data.sku && db.prepare('SELECT id FROM products WHERE business_id = ? AND lower(sku) = lower(?) AND id != ?').get(businessId, parsed.data.sku, product.id)) {
     return res.status(409).json({ message: 'SKU is already assigned to another product.' });
   }
@@ -7038,15 +7118,26 @@ app.patch('/api/products/:productId', authRequired, requirePermission('products.
   }
   const fields = {
     name: 'name', description: 'description', sku: 'sku', barcode: 'barcode', category: 'category',
-    image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock', status: 'status',
+    image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
+    openMarket: 'open_market', minimumPrice: 'minimum_price', maximumPrice: 'maximum_price', status: 'status',
   };
   const updates = Object.entries(parsed.data).map(([key, value]) => `${fields[key]} = ?`);
-  const values = Object.entries(parsed.data).map(([key, value]) => ['sellingPrice', 'costPrice'].includes(key) ? toCents(value) : value);
+  const values = Object.entries(parsed.data).map(([key, value]) => {
+    if (['sellingPrice', 'costPrice', 'minimumPrice', 'maximumPrice'].includes(key)) return toCents(value);
+    if (key === 'openMarket') return value ? 1 : 0;
+    return value;
+  });
   db.prepare(`UPDATE products SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND business_id = ?`)
     .run(...values, product.id, businessId);
   recordAudit({ businessId, actorId: req.user.id, action: 'product.updated', details: { productId: product.id, fields: Object.keys(parsed.data) } });
   const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(product.id);
-  return res.json({ ...updated, selling_price: formatMoney(updated.selling_price), cost_price: formatMoney(updated.cost_price) });
+  return res.json({
+    ...updated,
+    selling_price: formatMoney(updated.selling_price),
+    cost_price: formatMoney(updated.cost_price),
+    minimum_price: formatMoney(updated.minimum_price),
+    maximum_price: formatMoney(updated.maximum_price),
+  });
 });
 
 // Inventory history, transfers, and branch-scoped stock.
@@ -8948,7 +9039,11 @@ app.post('/api/offline/sync', authRequired, requirePermission('orders.create'), 
     clientId: z.string().trim().min(8).max(120),
     orders: z.array(z.object({
       customerId: z.string().nullable().optional(), branchId: z.string().nullable().optional(),
-      items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().positive().max(10000) })).min(1),
+      items: z.array(z.object({
+        productId: z.string().min(1),
+        quantity: z.number().int().positive().max(10000),
+        unitPrice: z.number().finite().min(0).max(1000000000).optional(),
+      })).min(1),
       paymentMethod: z.literal('cash').default('cash'),
     }).strict()).min(1).max(50),
   }).strict().safeParse(req.body);
@@ -8984,24 +9079,41 @@ app.post('/api/offline/sync', authRequired, requirePermission('orders.create'), 
         if (!userCanAccessBranch(req.user.id, businessId, branchId)) {
           throw Object.assign(new Error('This staff account is not assigned to the selected branch.'), { status: 403 });
         }
-        let total = 0; const lines = []; const requestedByProduct = new Map();
+        let total = 0; const lines = []; const requestedByProduct = new Map(); const priceByProduct = new Map();
         for (const line of orderPayload.items) {
           const product = db.prepare('SELECT * FROM products WHERE id = ? AND business_id = ? AND status = ?').get(line.productId, businessId, 'active');
           const stock = getInventoryEntry(line.productId, businessId, branchId);
           if (!product || !stock) throw Object.assign(new Error('Product or branch inventory not found.'), { status: 404 });
+          const unitPrice = line.unitPrice === undefined ? product.selling_price : toCents(line.unitPrice);
+          if (product.open_market) {
+            if (line.unitPrice === undefined || unitPrice < product.minimum_price || unitPrice > product.maximum_price) {
+              throw Object.assign(new Error(`${product.name} requires a sale price within its allowed range.`), { status: 400 });
+            }
+          } else if (unitPrice !== product.selling_price) {
+            throw Object.assign(new Error(`${product.name} does not allow a custom sale price.`), { status: 400 });
+          }
+          if (priceByProduct.has(product.id) && priceByProduct.get(product.id) !== unitPrice) {
+            throw Object.assign(new Error('A product cannot have different prices within one offline sale.'), { status: 400 });
+          }
+          priceByProduct.set(product.id, unitPrice);
           const requestedQuantity = (requestedByProduct.get(product.id) || 0) + line.quantity;
           requestedByProduct.set(product.id, requestedQuantity);
           if (stock.quantity < requestedQuantity) throw Object.assign(new Error(`Insufficient stock for ${product.name}.`), { status: 409 });
-          const amount = product.selling_price * line.quantity; total += amount; lines.push({ line, product, stock, amount });
+          const amount = unitPrice * line.quantity;
+          if (!Number.isSafeInteger(amount) || !Number.isSafeInteger(total + amount)) {
+            throw Object.assign(new Error('Order amount exceeds the supported precision.'), { status: 400 });
+          }
+          total += amount;
+          lines.push({ line, product, stock, unitPrice, amount });
         }
         const orderId = randomUUID();
         const orderNumber = `OFF-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${randomUUID().slice(0, 6).toUpperCase()}`;
         db.prepare(`INSERT INTO orders (id,business_id,branch_id,cashier_id,customer_id,order_number,source,subtotal,total,payment_status,fulfilment_status)
           VALUES (?,?,?,?,?,?, 'offline', ?, ?, 'paid', 'completed')`)
           .run(orderId, businessId, branchId, req.user.id, orderPayload.customerId || null, orderNumber, total, total);
-        for (const { line, product, stock, amount } of lines) {
+        for (const { line, product, stock, unitPrice, amount } of lines) {
           db.prepare('INSERT INTO order_items (id,order_id,product_id,product_name,quantity,unit_price,total,unit_cost) VALUES (?,?,?,?,?,?,?,?)')
-            .run(randomUUID(), orderId, product.id, product.name, line.quantity, product.selling_price, amount, product.cost_price);
+            .run(randomUUID(), orderId, product.id, product.name, line.quantity, unitPrice, amount, product.cost_price);
           db.prepare('UPDATE inventory SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(line.quantity, stock.id);
           db.prepare('UPDATE products SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(line.quantity, product.id);
           db.prepare('INSERT INTO inventory_movements (id,business_id,product_id,branch_id,change,reason,created_by) VALUES (?,?,?,?,?,?,?)')

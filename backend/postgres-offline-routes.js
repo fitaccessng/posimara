@@ -4,6 +4,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { z } = require('zod');
 
 const fail = (status, code, message) => Object.assign(new Error(message), { status, code });
+const cents = (value) => Math.round(Number(value) * 100);
 const money = (cents) => Number((Number(cents || 0) / 100).toFixed(2));
 const safeCodes = new Set([
   'INVALID_PAYLOAD', 'CASH_DISABLED', 'CUSTOMER_NOT_FOUND', 'BRANCH_NOT_FOUND',
@@ -19,6 +20,7 @@ const payloadSchema = z.object({
     items: z.array(z.object({
       productId: z.string().min(1).max(160),
       quantity: z.number().int().positive().max(10000),
+      unitPrice: z.number().finite().min(0).max(1e9).optional(),
     }).strict()).min(1).max(500),
     paymentMethod: z.literal('cash').default('cash'),
   }).strict()).min(1).max(50),
@@ -223,14 +225,22 @@ function mountPostgresOfflineRoutes(app, { database, authRequired, requirePermis
           }
 
           const requested = new Map();
+          const submittedPrices = new Map();
           for (const line of orderPayload.items) {
             requested.set(line.productId, (requested.get(line.productId) || 0) + line.quantity);
+            if (line.unitPrice !== undefined) {
+              const price = cents(line.unitPrice);
+              if (submittedPrices.has(line.productId) && submittedPrices.get(line.productId) !== price) {
+                throw fail(400, 'INVALID_PAYLOAD', 'A product cannot have different prices within one offline sale.');
+              }
+              submittedPrices.set(line.productId, price);
+            }
           }
           const productIds = [...requested.keys()].sort();
           const products = new Map();
           for (const productId of productIds) {
             const found = await tx.query(
-              `SELECT id,name,selling_price,cost_price FROM products
+              `SELECT id,name,selling_price,cost_price,open_market,minimum_price,maximum_price FROM products
                WHERE id=$1 AND business_id=$2 AND status='active'`,
               [productId, businessId],
             );
@@ -257,7 +267,18 @@ function mountPostgresOfflineRoutes(app, { database, authRequired, requirePermis
           const lines = productIds.map((productId) => {
             const product = products.get(productId);
             const quantity = requested.get(productId);
-            const unitPrice = Number(product.selling_price);
+            const submittedPrice = submittedPrices.get(productId);
+            if (product.open_market && submittedPrice === undefined) {
+              throw fail(400, 'INVALID_PAYLOAD', `${product.name} requires a sale price.`);
+            }
+            if (product.open_market && (submittedPrice < Number(product.minimum_price)
+              || submittedPrice > Number(product.maximum_price))) {
+              throw fail(400, 'INVALID_PAYLOAD', `${product.name} is outside its allowed sale price range.`);
+            }
+            if (!product.open_market && submittedPrice !== undefined && submittedPrice !== Number(product.selling_price)) {
+              throw fail(400, 'INVALID_PAYLOAD', `${product.name} does not allow a custom sale price.`);
+            }
+            const unitPrice = submittedPrice ?? Number(product.selling_price);
             const unitCost = Number(product.cost_price);
             const amount = unitPrice * quantity;
             if (!Number.isSafeInteger(unitPrice) || unitPrice < 0

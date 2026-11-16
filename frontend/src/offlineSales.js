@@ -66,6 +66,7 @@ export async function queueOfflineSale(accountId, branchId, cart) {
   const items = cart.map((item) => ({
     productId: item.id,
     quantity: item.quantity,
+    ...((item.open_market || item.openMarket) ? { unitPrice: Number(item.selling_price) } : {}),
   }));
   const record = {
     clientId,

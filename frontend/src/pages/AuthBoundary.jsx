@@ -32,6 +32,45 @@ const exactPaths = new Set([
   '/receipts', '/refunds', '/integrations', '/inventory', '/suppliers', '/reports/sales', '/settings',
 ]);
 
+const workspaceRouteLoaders = {
+  '/dashboard': () => import('./standalone/BusinessDashboardPage.jsx'),
+  '/pos': () => import('./standalone/PointOfSalePage.jsx'),
+  '/orders': () => import('./standalone/OrdersDirectoryPage.jsx'),
+  '/transactions': () => import('./standalone/TransactionsPage.jsx'),
+  '/receipts': () => import('./standalone/ReceiptsPage.jsx'),
+  '/refunds': () => import('./standalone/RefundsPage.jsx'),
+  '/products': () => import('./standalone/ProductsPage.jsx'),
+  '/categories': () => import('./standalone/CategoriesPage.jsx'),
+  '/product-variations': () => import('./standalone/ProductVariationsPage.jsx'),
+  '/inventory': () => import('./standalone/InventoryOverviewPage.jsx'),
+  '/inventory/adjustment': () => import('./standalone/StockAdjustmentPage.jsx'),
+  '/inventory/history': () => import('./standalone/StockHistoryPage.jsx'),
+  '/inventory/low-stock': () => import('./standalone/LowStockPage.jsx'),
+  '/inventory/damaged': () => import('./standalone/DamagedProductsPage.jsx'),
+  '/inventory/returns': () => import('./standalone/ReturnsPage.jsx'),
+  '/inventory/transfers': () => import('./standalone/StockTransfersPage.jsx'),
+  '/customers': () => import('./standalone/CustomersPage.jsx'),
+  '/suppliers': () => import('./standalone/SupplierPurchasePages.jsx'),
+  '/purchases': () => import('./standalone/SupplierPurchasePages.jsx'),
+  '/branches': () => import('./standalone/BranchesPage.jsx'),
+  '/staff': () => import('./standalone/StaffPage.jsx'),
+  '/reports/sales': () => import('./standalone/SalesReportsPage.jsx'),
+  '/integrations': () => import('./standalone/Integrations.jsx'),
+  '/settings/business': () => import('./standalone/BusinessProfilePage.jsx'),
+  '/settings/payments': () => import('./standalone/PaymentSettingsPage.jsx'),
+};
+const preloadedWorkspaceRoutes = new Map();
+
+function preloadWorkspaceRoute(path) {
+  const load = workspaceRouteLoaders[path];
+  if (!load || preloadedWorkspaceRoutes.has(path)) return;
+  const pending = load().catch((error) => {
+    preloadedWorkspaceRoutes.delete(path);
+    console.error(`Could not preload workspace route ${path}.`, error);
+  });
+  preloadedWorkspaceRoutes.set(path, pending);
+}
+
 function initials(user) {
   if (!user) return 'IM';
   const name = String(user.name || user.businessName || user.email || '').trim();
@@ -89,11 +128,11 @@ function BusinessWorkspace() {
       <a className="workspace-skip-link" href="#workspace-main">Skip to content</a>
       {menuOpen && <button className="workspace-scrim" type="button" aria-label="Close navigation" onClick={closeMenu} />}
       <aside id="workspace-navigation" className={`workspace-sidebar${menuOpen ? ' workspace-sidebar-open' : ''}`}>
-        <Link className="workspace-brand" to="/dashboard" onClick={closeMenu}>
+        <Link className="workspace-brand" to="/dashboard" onClick={closeMenu} onPointerEnter={() => preloadWorkspaceRoute('/dashboard')} onFocus={() => preloadWorkspaceRoute('/dashboard')}>
           <span className="workspace-mark">i</span>
           <span><strong>POS.IMARA</strong><small>BUSINESS WORKSPACE</small></span>
         </Link>
-        <Link className="workspace-new-sale" to="/pos" onClick={closeMenu}>
+        <Link className="workspace-new-sale" to="/pos" onClick={closeMenu} onPointerEnter={() => preloadWorkspaceRoute('/pos')} onFocus={() => preloadWorkspaceRoute('/pos')}>
           <ShoppingCart size={16} strokeWidth={1.9} />
           <span>Start a sale</span>
           <ArrowUpRight className="workspace-new-sale-key" size={14} aria-hidden="true" />
@@ -106,7 +145,14 @@ function BusinessWorkspace() {
                 <summary><group.icon size={15} strokeWidth={1.8} /><span>{group.label}</span><ChevronDown className="workspace-nav-chevron" size={13} /></summary>
                 <div className="workspace-nav-links">
                   {group.links.map(([label, path, Icon]) => (
-                    <NavLink key={path} to={path} end={exactPaths.has(path)} onClick={closeMenu}>
+                    <NavLink
+                      key={path}
+                      to={path}
+                      end={exactPaths.has(path)}
+                      onClick={closeMenu}
+                      onPointerEnter={() => preloadWorkspaceRoute(path)}
+                      onFocus={() => preloadWorkspaceRoute(path)}
+                    >
                       <Icon size={15} strokeWidth={1.8} /><span>{label}</span>
                     </NavLink>
                   ))}

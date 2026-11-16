@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { request, styles, useResource, usePost } from '../CatalogOperationsShared.jsx';
+import ProductImageField from '../ProductImageField.jsx';
 
-const initialForm = { name: '', sku: '', barcode: '', category: '', sellingPrice: '', costPrice: '', quantity: '', minStock: '5', description: '' };
+const initialForm = { name: '', sku: '', barcode: '', category: '', sellingPrice: '', costPrice: '', quantity: '', minStock: '5', description: '', image: '', openMarket: false, minimumPrice: '', maximumPrice: '' };
 
 export function AddProductPage() {
   const { refresh } = useResource('/products');
@@ -37,6 +38,9 @@ export function AddProductPage() {
       costPrice: Number(form.costPrice),
       quantity: Number(form.quantity),
       minStock: Number(form.minStock),
+      openMarket: form.openMarket,
+      minimumPrice: form.openMarket ? Number(form.minimumPrice) : 0,
+      maximumPrice: form.openMarket ? Number(form.maximumPrice) : 0,
     });
     if (saved) setForm(initialForm);
   }
@@ -53,6 +57,14 @@ export function AddProductPage() {
           <label>SKU<span className="field-note">Leave empty to auto-generate</span><input value={form.sku} onChange={change('sku')} placeholder="IM-COF-0250" /></label>
           <label>Barcode<input value={form.barcode} onChange={change('barcode')} placeholder="Scan or enter code" /></label>
           <label>Selling price<input required type="number" min="0" step=".01" value={form.sellingPrice} onChange={change('sellingPrice')} placeholder="0.00" /></label>
+          <label className="wide" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <input type="checkbox" checked={form.openMarket} onChange={(event) => setForm((current) => ({ ...current, openMarket: event.target.checked }))} style={{ width: 'auto' }} />
+            Open-market pricing
+          </label>
+          {form.openMarket && <>
+            <label>Minimum sale price<input required type="number" min="0" step=".01" value={form.minimumPrice} onChange={change('minimumPrice')} /></label>
+            <label>Maximum sale price<input required type="number" min="0" step=".01" value={form.maximumPrice} onChange={change('maximumPrice')} /></label>
+          </>}
           <label>Cost price<input required type="number" min="0" step=".01" value={form.costPrice} onChange={change('costPrice')} placeholder="0.00" /></label>
           <label>Opening quantity<input required type="number" min="0" step="1" value={form.quantity} onChange={change('quantity')} placeholder="0" /></label>
           <label>Low-stock threshold<input type="number" min="0" value={form.minStock} onChange={(event) => {
@@ -60,6 +72,7 @@ export function AddProductPage() {
             change('minStock')(event);
           }} />{preferenceError && <span className="field-note">{preferenceError}</span>}</label>
           <label className="wide">Description<textarea rows="3" value={form.description} onChange={change('description')} placeholder="A short note for your team…" /></label>
+          <ProductImageField value={form.image} onChange={(image) => setForm((current) => ({ ...current, image }))} />
         </div>
         {error && <div className="alert error" role="alert">{error}</div>}
         {message && <div className="alert success" role="status">{message}</div>}

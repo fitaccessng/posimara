@@ -76,11 +76,11 @@ function syntheticValue(mapping, column) {
     && ['password_reset_tokens', 'qr_payment_sessions', 'receipts'].includes(mapping.source)) return '1798761600';
   if (column.endsWith('_at')) return '2026-01-01 00:00:00';
   if (column === 'expense_date') return '2026-01-01';
-  if (['is_active', 'branch_scope_enabled', 'restock', 'show_tax',
+  if (['is_active', 'branch_scope_enabled', 'restock', 'show_tax', 'open_market',
     'provider_checkout_attempted', 'provider_checkout_superseded'].includes(column)) return '1';
   if (['auth_version', 'attempt', 'attempts', 'status_code', 'creator_auth_version',
     'amount', 'total', 'total_cost', 'quantity', 'received_quantity', 'unit_cost',
-    'selling_price', 'cost_price', 'min_stock', 'subtotal', 'discount', 'tax',
+    'selling_price', 'cost_price', 'min_stock', 'minimum_price', 'maximum_price', 'subtotal', 'discount', 'tax',
     'reserved', 'change', 'fee', 'total_debited', 'available_balance_at_request',
     'share_expires_at'].includes(column)) return '1';
   if (['details', 'setting_value', 'metadata'].includes(column)) {

@@ -3,6 +3,7 @@
 const bcrypt = require('bcryptjs');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { z } = require('zod');
+const { isValidProductImage } = require('./product-validation');
 
 const ROLES = ['Owner', 'Administrator', 'Manager', 'Cashier', 'Inventory Staff', 'Accountant'];
 const cents = (value) => Math.round(Number(value || 0) * 100);
@@ -350,7 +351,14 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
            AND ($4::boolean OR p.status='active') ORDER BY p.created_at DESC`,
         [businessId, branchId, parsed.data.q ? `%${parsed.data.q}%` : null, parsed.data.includeInactive === 'true'],
       );
-      return res.json(result.rows.map((product) => ({ ...product, selling_price: money(product.selling_price), cost_price: money(product.cost_price) })));
+      return res.json(result.rows.map((product) => ({
+        ...product,
+        image: product.image?.startsWith('data:') ? '' : product.image,
+        selling_price: money(product.selling_price),
+        cost_price: money(product.cost_price),
+        minimum_price: money(product.minimum_price),
+        maximum_price: money(product.maximum_price),
+      })));
     } catch (error) { return sendError(res, error); }
   });
 
@@ -358,7 +366,13 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
     try {
       const result = await database.query('SELECT * FROM products WHERE id=$1 AND business_id=$2', [req.params.productId, businessIdFor(req)]);
       if (!result.rows[0]) return res.status(404).json({ message: 'Product not found' });
-      return res.json({ ...result.rows[0], selling_price: money(result.rows[0].selling_price), cost_price: money(result.rows[0].cost_price) });
+      return res.json({
+        ...result.rows[0],
+        selling_price: money(result.rows[0].selling_price),
+        cost_price: money(result.rows[0].cost_price),
+        minimum_price: money(result.rows[0].minimum_price),
+        maximum_price: money(result.rows[0].maximum_price),
+      });
     } catch (error) { return sendError(res, error); }
   });
 
@@ -370,9 +384,19 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
     }
     const parsed = z.object({
       name: z.string().trim().min(2).max(200), description: z.string().default(''), sku: z.string().default(''),
-      barcode: z.string().default(''), category: z.string().default('General'), image: z.string().optional(),
+      barcode: z.string().default(''), category: z.string().default('General'),
+      image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
       sellingPrice: z.number().finite().min(0).max(1e9), costPrice: z.number().finite().min(0).max(1e9),
       quantity: z.number().int().min(0).max(1e9), minStock: z.number().int().min(0).max(1e9).default(5),
+      openMarket: z.boolean().default(false),
+      minimumPrice: z.number().finite().min(0).max(1e9).default(0),
+      maximumPrice: z.number().finite().min(0).max(1e9).default(0),
+    }).refine((item) => !item.openMarket
+      || (item.minimumPrice <= item.sellingPrice
+        && item.sellingPrice <= item.maximumPrice
+        && item.minimumPrice <= item.maximumPrice), {
+      message: 'Open-market prices must satisfy minimum price ≤ selling price ≤ maximum price.',
+      path: ['minimumPrice'],
     }).safeParse(body);
     if (!parsed.success) return res.status(400).json({ message: 'Invalid product payload', errors: parsed.error.flatten() });
     try {
@@ -383,11 +407,13 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       const id = randomUUID();
       const product = await database.transaction(async (tx) => {
         const inserted = await tx.query(
-          `INSERT INTO products (id,business_id,branch_id,name,description,sku,barcode,category,image,selling_price,cost_price,quantity,min_stock,status)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active') RETURNING *`,
+          `INSERT INTO products (id,business_id,branch_id,name,description,sku,barcode,category,image,
+             selling_price,cost_price,quantity,min_stock,status,open_market,minimum_price,maximum_price)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',$14,$15,$16) RETURNING *`,
           [id, businessId, branchId, item.name, item.description, item.sku || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`,
             item.barcode || `BAR-${randomUUID().slice(0, 8).toUpperCase()}`, item.category, item.image || '',
-            cents(item.sellingPrice), cents(item.costPrice), item.quantity, item.minStock],
+            cents(item.sellingPrice), cents(item.costPrice), item.quantity, item.minStock,
+            item.openMarket, cents(item.minimumPrice), cents(item.maximumPrice)],
         );
         await tx.query(
           'INSERT INTO inventory (id,business_id,product_id,branch_id,quantity,reserved) VALUES ($1,$2,$3,$4,$5,0)',
@@ -401,7 +427,13 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         await log(tx, req, 'product.created', { productId: id });
         return inserted.rows[0];
       });
-      return res.status(201).json({ ...product, selling_price: money(product.selling_price), cost_price: money(product.cost_price) });
+      return res.status(201).json({
+        ...product,
+        selling_price: money(product.selling_price),
+        cost_price: money(product.cost_price),
+        minimum_price: money(product.minimum_price),
+        maximum_price: money(product.maximum_price),
+      });
     } catch (error) {
       if (error.code === '23505') return res.status(409).json({ message: 'SKU or barcode is already assigned to another product.' });
       return sendError(res, error);
@@ -412,17 +444,42 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
     const parsed = z.object({
       name: z.string().trim().min(2).max(160).optional(), description: z.string().max(2000).optional(),
       sku: z.string().max(100).optional(), barcode: z.string().max(100).optional(),
-      category: z.string().max(80).optional(), image: z.string().max(2000).optional(),
+      category: z.string().max(80).optional(),
+      image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
       sellingPrice: z.number().finite().min(0).optional(), costPrice: z.number().finite().min(0).optional(),
-      minStock: z.number().int().min(0).optional(), status: z.enum(['active', 'inactive']).optional(),
+      minStock: z.number().int().min(0).optional(), openMarket: z.boolean().optional(),
+      minimumPrice: z.number().finite().min(0).max(1e9).optional(),
+      maximumPrice: z.number().finite().min(0).max(1e9).optional(),
+      status: z.enum(['active', 'inactive']).optional(),
     }).refine((value) => Object.keys(value).length > 0).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: 'Invalid product payload', errors: parsed.error.flatten() });
     try {
       const businessId = businessIdFor(req);
-      const keys = { name: 'name', description: 'description', sku: 'sku', barcode: 'barcode', category: 'category', image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock', status: 'status' };
+      const keys = {
+        name: 'name', description: 'description', sku: 'sku', barcode: 'barcode', category: 'category',
+        image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
+        openMarket: 'open_market', minimumPrice: 'minimum_price', maximumPrice: 'maximum_price', status: 'status',
+      };
       const fields = Object.entries(parsed.data);
-      const values = fields.map(([key, value]) => ['sellingPrice', 'costPrice'].includes(key) ? cents(value) : value);
+      const values = fields.map(([key, value]) => (
+        ['sellingPrice', 'costPrice', 'minimumPrice', 'maximumPrice'].includes(key) ? cents(value) : value
+      ));
       const result = await database.transaction(async (tx) => {
+        const currentResult = await tx.query(
+          'SELECT * FROM products WHERE id=$1 AND business_id=$2 FOR UPDATE',
+          [req.params.productId, businessId],
+        );
+        const current = currentResult.rows[0];
+        if (!current) throw fail(404, 'Product not found');
+        const openMarket = parsed.data.openMarket ?? current.open_market;
+        const minimumPrice = parsed.data.minimumPrice === undefined ? money(current.minimum_price) : parsed.data.minimumPrice;
+        const maximumPrice = parsed.data.maximumPrice === undefined ? money(current.maximum_price) : parsed.data.maximumPrice;
+        const sellingPrice = parsed.data.sellingPrice === undefined ? money(current.selling_price) : parsed.data.sellingPrice;
+        if (openMarket && !(minimumPrice <= sellingPrice
+          && sellingPrice <= maximumPrice
+          && minimumPrice <= maximumPrice)) {
+          throw fail(400, 'Open-market prices must satisfy minimum price ≤ selling price ≤ maximum price.');
+        }
         const updated = await tx.query(
           `UPDATE products SET ${fields.map(([key], i) => `${keys[key]}=$${i + 1}`).join(',')},updated_at=CURRENT_TIMESTAMP
            WHERE id=$${values.length + 1} AND business_id=$${values.length + 2} RETURNING *`,
@@ -432,7 +489,13 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         await log(tx, req, 'product.updated', { productId: req.params.productId, fields: fields.map(([key]) => key) });
         return updated.rows[0];
       });
-      return res.json({ ...result, selling_price: money(result.selling_price), cost_price: money(result.cost_price) });
+      return res.json({
+        ...result,
+        selling_price: money(result.selling_price),
+        cost_price: money(result.cost_price),
+        minimum_price: money(result.minimum_price),
+        maximum_price: money(result.maximum_price),
+      });
     } catch (error) {
       if (error.code === '23505') return res.status(409).json({ message: 'SKU or barcode is already assigned to another product.' });
       return sendError(res, error);
@@ -602,7 +665,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
 
   app.post('/api/orders', authRequired, requirePermission('orders.create'), async (req, res) => {
     if (req.body && ['subtotal', 'tax', 'total'].some((key) => Object.hasOwn(req.body, key))
-      || (Array.isArray(req.body?.items) && req.body.items.some((item) => item && ['price', 'unitPrice', 'total'].some((key) => Object.hasOwn(item, key))))) {
+      || (Array.isArray(req.body?.items) && req.body.items.some((item) => item && ['price', 'total'].some((key) => Object.hasOwn(item, key))))) {
       return res.status(400).json({ message: 'Order prices and totals are calculated by the server.' });
     }
     if (Object.hasOwn(req.body || {}, 'discount') && !['Owner', 'Administrator', 'Manager'].includes(req.user.role)) {
@@ -611,7 +674,11 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
     const parsed = z.object({
       customerId: z.string().nullable().optional(), branchId: z.string().nullable().optional(),
       source: z.enum(['pos', 'online']).default('pos'),
-      items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().min(1).max(10000) })).min(1).max(200),
+      items: z.array(z.object({
+        productId: z.string().min(1),
+        quantity: z.number().int().min(1).max(10000),
+        unitPrice: z.number().finite().min(0).max(1e9).optional(),
+      })).min(1).max(200),
       paymentMethod: z.enum(['cash', 'card', 'transfer', 'qr', 'ussd']).default('cash'),
       discount: z.discriminatedUnion('type', [
         z.object({ type: z.literal('fixed'), value: z.number().finite().min(0).max(1e9) }).strict(),
@@ -660,10 +727,21 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         let subtotal = 0;
         const lines = items.map((item) => {
           const product = products.get(item.productId);
-          const total = Number(product.selling_price) * item.quantity;
+          const unitPrice = item.unitPrice === undefined
+            ? Number(product.selling_price)
+            : cents(item.unitPrice);
+          if (product.open_market) {
+            if (item.unitPrice === undefined) throw fail(400, `${product.name} requires a sale price.`);
+            if (unitPrice < Number(product.minimum_price) || unitPrice > Number(product.maximum_price)) {
+              throw fail(400, `${product.name} must be priced between ${money(product.minimum_price)} and ${money(product.maximum_price)}.`);
+            }
+          } else if (unitPrice !== Number(product.selling_price)) {
+            throw fail(400, `${product.name} does not allow a custom sale price.`);
+          }
+          const total = unitPrice * item.quantity;
           if (!Number.isSafeInteger(total)) throw fail(400, 'Order amount exceeds the supported precision.');
           subtotal += total;
-          return { ...item, product, total };
+          return { ...item, product, unitPrice, total };
         });
         if (!Number.isSafeInteger(subtotal)) throw fail(400, 'Order amount exceeds the supported precision.');
         let discountCents = discount
@@ -698,7 +776,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         for (const line of lines) {
           await tx.query(
             'INSERT INTO order_items (id,order_id,product_id,product_name,quantity,unit_price,total,unit_cost) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-            [randomUUID(), orderId, line.product.id, line.product.name, line.quantity, line.product.selling_price, line.total, line.product.cost_price],
+            [randomUUID(), orderId, line.product.id, line.product.name, line.quantity, line.unitPrice, line.total, line.product.cost_price],
           );
           const stock = stockByProduct.get(line.product.id);
           const consumed = paymentMethod === 'cash';

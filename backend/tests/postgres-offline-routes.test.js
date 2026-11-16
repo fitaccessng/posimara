@@ -83,7 +83,7 @@ class OfflineFakeDatabase {
       const row = state.customers.find((item) => item.id === values[0] && item.business_id === values[1]);
       return { rows: row ? [{ id: row.id }] : [] };
     }
-    if (q.startsWith('select id,name,selling_price,cost_price from products')) {
+    if (q.startsWith('select id,name,selling_price,cost_price,open_market,minimum_price,maximum_price from products')) {
       const row = state.products.find((item) => item.id === values[0]
         && item.business_id === values[1] && item.status === 'active');
       return { rows: row ? [{ ...row }] : [] };

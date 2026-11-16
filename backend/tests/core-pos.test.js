@@ -77,6 +77,58 @@ test('core POS flow keeps stock and order state consistent', async () => {
     const createdProduct = createResult.body;
     assert.ok(createdProduct.id, 'created product should include an id');
 
+    const marketProductResult = await request(server, '/api/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        name: `Open Market Test ${Date.now()}`,
+        sellingPrice: 10,
+        costPrice: 4,
+        quantity: 5,
+        openMarket: true,
+        minimumPrice: 5,
+        maximumPrice: 15,
+        image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pt0AAAAASUVORK5CYII=',
+      }),
+    });
+    assert.equal(marketProductResult.response.status, 201, 'open-market product should be created');
+    const marketProduct = marketProductResult.body;
+    assert.equal(marketProduct.open_market, 1);
+    assert.equal(marketProduct.minimum_price, 5);
+    assert.equal(marketProduct.maximum_price, 15);
+    assert.ok(marketProduct.image.startsWith('data:image/png;base64,'));
+
+    const updateMarketResult = await request(server, `/api/products/${marketProduct.id}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ sellingPrice: 11, minimumPrice: 6, maximumPrice: 16 }),
+    });
+    assert.equal(updateMarketResult.response.status, 200, 'product details should be editable');
+    assert.equal(updateMarketResult.body.minimum_price, 6);
+    assert.equal(updateMarketResult.body.maximum_price, 16);
+
+    const marketOrderResult = await request(server, '/api/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ paymentMethod: 'cash', items: [{ productId: marketProduct.id, quantity: 1, unitPrice: 12.5 }] }),
+    });
+    assert.equal(marketOrderResult.response.status, 201, 'sale should accept an open-market price inside its range');
+    assert.equal(marketOrderResult.body.order.subtotal, 12.5);
+
+    const outsideRangeResult = await request(server, '/api/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ paymentMethod: 'cash', items: [{ productId: marketProduct.id, quantity: 1, unitPrice: 17 }] }),
+    });
+    assert.equal(outsideRangeResult.response.status, 400, 'sale should reject an open-market price outside its range');
+
+    const standardPriceOverrideResult = await request(server, '/api/orders', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ paymentMethod: 'cash', items: [{ productId: createdProduct.id, quantity: 1, unitPrice: 99 }] }),
+    });
+    assert.equal(standardPriceOverrideResult.response.status, 400, 'standard products should reject cashier price overrides');
+
     const orderPayload = {
       customerId: null,
       paymentMethod: 'cash',
