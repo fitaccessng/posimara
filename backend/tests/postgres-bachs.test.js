@@ -3,6 +3,26 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createPostgresBachsService, isPublicAddress } = require('../postgres-bachs');
+const { createPinnedHttpsLookup } = require('../pinned-https-lookup');
+
+test('pinned HTTPS lookup supports Node all-address callbacks and legacy callbacks', () => {
+  const lookup = createPinnedHttpsLookup('93.184.216.34');
+  let allAddresses;
+  lookup('api.bachs.io', { all: true }, (error, addresses) => {
+    assert.equal(error, null);
+    allAddresses = addresses;
+  });
+  assert.deepEqual(allAddresses, [{ address: '93.184.216.34', family: 4 }]);
+
+  let singleAddress;
+  lookup('api.bachs.io', {}, (error, address, family) => {
+    assert.equal(error, null);
+    singleAddress = { address, family };
+  });
+  assert.deepEqual(singleAddress, { address: '93.184.216.34', family: 4 });
+
+  assert.throws(() => createPinnedHttpsLookup('not-an-ip'), /valid pinned IP address/);
+});
 
 class QueueDatabase {
   constructor() {

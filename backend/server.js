@@ -18,6 +18,7 @@ const net = require('node:net');
 const { z } = require('zod');
 const { mountFrontend } = require('./frontend');
 const { isValidProductImage } = require('./product-validation');
+const { createPinnedHttpsLookup } = require('./pinned-https-lookup');
 const {
   ensurePlatformSchema, enforceFeature, installPlatformAdminRoutes,
 } = require('./platform-admin');
@@ -634,10 +635,7 @@ function httpsRequest(url, headers, pinnedAddress, { method = 'GET', body = null
       method,
       headers,
       servername: url.hostname,
-      lookup(hostname, options, callback) {
-        const cb = typeof options === 'function' ? options : callback;
-        cb(null, pinnedAddress, net.isIP(pinnedAddress));
-      },
+      lookup: createPinnedHttpsLookup(pinnedAddress),
     }, (response) => {
       let received = 0;
       const chunks = [];

@@ -4,6 +4,7 @@ const dns = require('node:dns/promises');
 const https = require('node:https');
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
+const { createPinnedHttpsLookup } = require('./pinned-https-lookup');
 
 const MAX_ATTEMPTS = 8;
 const RETRY_BASE_MS = 30 * 1000;
@@ -65,10 +66,7 @@ function nativeRequest(url, headers, pinnedAddress, { method, body, timeoutMs })
       method,
       headers,
       servername: url.hostname,
-      lookup(hostname, options, callback) {
-        const done = typeof options === 'function' ? options : callback;
-        done(null, pinnedAddress, net.isIP(pinnedAddress));
-      },
+      lookup: createPinnedHttpsLookup(pinnedAddress),
     }, (response) => {
       let received = 0;
       const chunks = [];
