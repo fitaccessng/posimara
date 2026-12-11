@@ -396,6 +396,15 @@ business-scoped provisioning job. A background worker retries with capped
 backoff and stable business-specific `Idempotency-Key`; an owner can inspect
 status and queue a retry:
 
+The PostgreSQL API now writes the same durable, business-scoped queue row in
+the signup transaction and runs the retrying worker when the PostgreSQL server
+starts. Its owner-only `GET /api/bachs/account`,
+`POST /api/payments/bachs/provisioning/retry`, and onboarding-link routes cover
+account setup only. PostgreSQL does not yet process signed Bachs webhooks, so
+onboarding/capability confirmation, live collection readiness, and payout
+operations are not available there. The asynchronous account-create response
+never enables collection by itself.
+
 The Bachs API key needs `connected_accounts:write` for provisioning, plus
 `balance:read`, `payments:read`, `payouts:read`, and `payouts:write` for the
 account views and withdrawals. Account creation uses the documented

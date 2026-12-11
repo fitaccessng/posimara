@@ -10,6 +10,7 @@ function initialState() {
     users: new Map(),
     branches: new Map(),
     staff: new Map(),
+    bachs: new Map(),
     audit: [],
   };
 }
@@ -41,6 +42,10 @@ class FakeApplicationDatabase {
       const email = String(values[0]).toLowerCase();
       const user = [...state.users.values()].find((row) => row.email.toLowerCase() === email);
       return { rows: user ? [{ ...user }] : [], rowCount: user ? 1 : 0 };
+    }
+    if (normalized.startsWith('select status,account_id,capabilities_json,attempts,last_error_code,onboarding_status from bachs_business_accounts')) {
+      const account = state.bachs.get(values[0]);
+      return { rows: account ? [{ ...account }] : [], rowCount: account ? 1 : 0 };
     }
     if (normalized === 'select * from users where id = $1') {
       const user = state.users.get(values[0]);
@@ -79,6 +84,24 @@ class FakeApplicationDatabase {
       const [id, businessId, userId] = values;
       state.staff.set(id, { id, business_id: businessId, user_id: userId, role: 'Owner' });
       return { rows: [], rowCount: 1 };
+    }
+    if (normalized.startsWith('insert into bachs_business_accounts')) {
+      const [businessId, idempotencyKey] = values;
+      state.bachs.set(businessId, {
+        business_id: businessId, status: 'pending', account_id: null, idempotency_key: idempotencyKey,
+        capabilities_json: '{}', attempts: 0, last_error_code: null, onboarding_status: 'not_started',
+      });
+      return { rows: [], rowCount: 1 };
+    }
+    if (normalized.startsWith('update bachs_business_accounts') && normalized.includes('returning business_id')) {
+      const account = state.bachs.get(values[0]);
+      if (!account || account.account_id || !['pending', 'failed'].includes(account.status)) {
+        return { rows: [], rowCount: 0 };
+      }
+      account.status = 'pending';
+      account.attempts = 0;
+      account.last_error_code = null;
+      return { rows: [{ business_id: values[0] }], rowCount: 1 };
     }
     if (normalized.startsWith('update businesses set ')) {
       const assignments = normalized.match(/set (.+), updated_at = current_timestamp where id = \$\d+$/)?.[1];
@@ -148,6 +171,10 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     assert.equal(database.state.businesses.size, 1);
     assert.equal(database.state.branches.size, 1);
     assert.equal(database.state.staff.size, 1);
+    assert.equal(database.state.bachs.size, 1, 'signup atomically queues one connected-account provision');
+    const bachsAccount = [...database.state.bachs.values()][0];
+    assert.equal(bachsAccount.status, 'pending');
+    assert.equal(bachsAccount.idempotency_key, `bachs-account-${registration.body.user.business_id}`);
 
     const duplicate = await jsonRequest(baseUrl, '/api/auth/register', {
       method: 'POST',
@@ -166,6 +193,17 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     });
     assert.equal(login.response.status, 200);
     const authorization = { Authorization: `Bearer ${login.body.token}` };
+
+    const bachsStatus = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
+    assert.equal(bachsStatus.response.status, 200);
+    assert.equal(bachsStatus.body.provisioningStatus, 'pending');
+    assert.equal(bachsStatus.body.accountId, null);
+    assert.equal(bachsStatus.body.collectionReady, false);
+    const retry = await jsonRequest(baseUrl, '/api/payments/bachs/provisioning/retry', {
+      method: 'POST', headers: authorization,
+    });
+    assert.equal(retry.response.status, 202);
+    app.locals.bachsService.stop();
 
     const session = await jsonRequest(baseUrl, '/api/auth/session', { headers: authorization });
     assert.equal(session.response.status, 200);
@@ -192,6 +230,13 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     });
     assert.equal(invalidTimezone.response.status, 400);
     assert.equal(database.state.audit.length, 1);
+    database.state.users.get(registration.body.user.id).role = 'Manager';
+    const nonOwnerBachsStatus = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
+    assert.equal(nonOwnerBachsStatus.response.status, 403);
+    const nonOwnerBachsRetry = await jsonRequest(baseUrl, '/api/payments/bachs/provisioning/retry', {
+      method: 'POST', headers: authorization,
+    });
+    assert.equal(nonOwnerBachsRetry.response.status, 403);
   });
 });
 
@@ -214,4 +259,5 @@ test('PostgreSQL auth/business routes reject missing sessions and invalid payloa
     const unknownRoute = await jsonRequest(baseUrl, '/api/not-found');
     assert.equal(unknownRoute.response.status, 404);
   });
+  app.locals.bachsService.stop();
 });

@@ -4,6 +4,7 @@ const { createPostgresDatabase } = require('./postgres-database');
 const { runPostgresMigrations } = require('./postgres-migrations');
 const { APPLICATION_MIGRATIONS } = require('./postgres-application-migrations');
 const { createPostgresApp } = require('./postgres-app');
+const { createPostgresBachsService } = require('./postgres-bachs');
 
 async function startPostgresServer({
   env = process.env,
@@ -26,12 +27,14 @@ async function startPostgresServer({
     connectionString: env.DATABASE_URL,
     ...(PoolClass ? { PoolClass } : {}),
   });
+  const bachs = createPostgresBachsService({ database, env });
   let server = null;
   let closed = false;
   const close = async () => {
     if (closed) return;
     closed = true;
     try {
+      bachs.stop();
       if (server) {
         await new Promise((resolve, reject) => {
           server.close((error) => (error ? reject(error) : resolve()));
@@ -45,7 +48,7 @@ async function startPostgresServer({
   try {
     await database.query('SELECT 1');
     await runPostgresMigrations(database, APPLICATION_MIGRATIONS);
-    const app = createPostgresApp({ database, jwtSecret: env.JWT_SECRET, env });
+    const app = createPostgresApp({ database, jwtSecret: env.JWT_SECRET, env, bachsService: bachs });
 
     if (listen) {
       const port = Number(env.PORT || 3001);
@@ -58,10 +61,12 @@ async function startPostgresServer({
         listeningServer.once('error', reject);
       });
       logger.info?.(`PostgreSQL API listening on port ${server.address().port}`);
+      if (env.SKIP_BACKGROUND_WORKERS !== '1') bachs.start();
     }
 
-    return { app, server, database, close };
+    return { app, server, database, bachs, close };
   } catch (error) {
+    bachs.stop();
     await database.close().catch(() => {});
     throw error;
   }

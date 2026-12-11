@@ -18,6 +18,7 @@ const { mountPostgresOfflineRoutes } = require('./postgres-offline-routes');
 const { mountPostgresIntegrationRoutes } = require('./postgres-integration-routes');
 const { mountPostgresApiKeyRoutes, permissionFingerprint } = require('./postgres-api-key-routes');
 const { mountPostgresReportRoutes } = require('./postgres-report-routes');
+const { createPostgresBachsService } = require('./postgres-bachs');
 
 const ROLE_PERMISSIONS = {
   Owner: ['*'],
@@ -40,7 +41,7 @@ function sanitizeUser(user) {
   return safeUser;
 }
 
-function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
+function createPostgresApp({ database, jwtSecret, env = process.env, bachsService, bachsDependencies } = {}) {
   if (!database || typeof database.query !== 'function'
     || typeof database.transaction !== 'function') {
     throw new TypeError('A PostgreSQL database is required.');
@@ -50,6 +51,8 @@ function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
   }
 
   const app = express();
+  const bachs = bachsService || createPostgresBachsService({ database, env, dependencies: bachsDependencies });
+  app.locals.bachsService = bachs;
   const allowedOrigins = (env.CORS_ORIGINS
     || (env.NODE_ENV === 'production' ? '' : 'http://localhost:5173,http://127.0.0.1:5173'))
     .split(',').map((origin) => origin.trim()).filter(Boolean);
@@ -255,6 +258,11 @@ function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
            VALUES ($1, $2, $3, 'Owner', 'active', $3)`,
           [randomUUID(), businessId, userId],
         );
+        await tx.query(
+          `INSERT INTO bachs_business_accounts (business_id,status,idempotency_key)
+           VALUES ($1,'pending',$2)`,
+          [businessId, `bachs-account-${businessId}`],
+        );
         return inserted.rows[0];
       });
       return res.status(201).json({ user: sanitizeUser(user), token: tokenFor(user) });
@@ -360,6 +368,54 @@ function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
   mountPostgresIntegrationRoutes(app, { database, authRequired, requirePermission });
   mountPostgresApiKeyRoutes(app, { database, authRequired, requirePermission });
   mountPostgresReportRoutes(app, { database, authRequired, requirePermission });
+  const bachsOwnerOnly = (req, res, next) => {
+    if (req.user?.role !== 'Owner') {
+      return res.status(403).json({ message: 'Only the business owner can manage Bachs Connect.' });
+    }
+    return next();
+  };
+  const bachsSetupRateLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.get(['/api/payments/bachs/status', '/api/bachs/account'], authRequired, bachsOwnerOnly, async (req, res, next) => {
+    try {
+      return res.json(await bachs.status(req.user.business_id));
+    } catch (error) {
+      return next(error);
+    }
+  });
+  app.post('/api/payments/bachs/provisioning/retry', authRequired, bachsOwnerOnly, bachsSetupRateLimit, async (req, res, next) => {
+    try {
+      const updated = await bachs.retry(req.user.business_id);
+      if (!updated.rows[0]) {
+        return res.status(409).json({
+          code: 'BACHS_PROVISIONING_NOT_RETRYABLE',
+          message: 'No unprovisioned Bachs account is available to retry.',
+        });
+      }
+      bachs.start();
+      return res.status(202).json({
+        status: 'pending',
+        message: 'Bachs account provisioning has been queued. Signup and POS operations remain available.',
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+  app.post(['/api/payments/bachs/onboarding-link', '/api/bachs/onboarding-link'], authRequired, bachsOwnerOnly, bachsSetupRateLimit, async (req, res) => {
+    try {
+      return res.json(await bachs.createOnboardingLink(req.user.business_id));
+    } catch (error) {
+      const code = /^[A-Z0-9_]{1,60}$/.test(error?.code || '') ? error.code : 'BACHS_REQUEST_FAILED';
+      const status = code === 'BACHS_CREDENTIALS_NOT_CONFIGURED' || code === 'PUBLIC_APP_URL_NOT_CONFIGURED'
+        ? 503
+        : code === 'CONNECTED_ACCOUNT_NOT_READY' ? 409 : 502;
+      return res.status(status).json({ code, message: 'Bachs onboarding link could not be created.' });
+    }
+  });
 
   app.get('/api/capabilities', (req, res) => res.json({
     backend: 'postgresql-slice',
@@ -391,6 +447,7 @@ function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
       'offline.status/errors/sync-history/sales', 'offline.cash-sale-sync',
       'integrations.list/detail/metadata/mappings/history/queue-sync/retry-failed',
       'developer-api-keys.list/create/revoke',
+      'bachs.account.status/provisioning.retry/onboarding-link',
     ],
     unsupported: [
       'offline non-cash sales and conflict-resolution workflows',
@@ -400,7 +457,7 @@ function createPostgresApp({ database, jwtSecret, env = process.env } = {}) {
       'GET/DELETE /api/suppliers/:supplierId',
       'business logo upload and generic/workspace/discount/notification/payment-method settings routes',
       'GET /api/transactions and GET /api/transactions/:transactionId',
-      'Bachs provisioning/retry, payout readiness, payout destinations/requests/transactions/status, and production webhooks',
+      'Bachs payout readiness, payout destinations/requests/transactions, webhook confirmation, and production webhooks',
       'real-provider payment initiation/confirmation/verification, production manual confirmation, and refund disbursement',
       'only synthetic payment initiation/confirmation/verification and synthetic mock webhooks are available',
     ],

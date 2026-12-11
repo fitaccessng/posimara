@@ -707,6 +707,17 @@ const APPLICATION_MIGRATIONS = [
       await tx.query('ALTER TABLE products ADD COLUMN maximum_price BIGINT NOT NULL DEFAULT 0 CHECK (maximum_price >= 0)');
     },
   },
+  {
+    version: 9,
+    name: 'queue-bachs-accounts-for-existing-businesses',
+    async up(tx) {
+      await tx.query(`
+        INSERT INTO bachs_business_accounts (business_id,status,idempotency_key)
+        SELECT id,'pending','bachs-account-' || id FROM businesses
+        ON CONFLICT DO NOTHING
+      `);
+    },
+  },
 ];
 
 module.exports = { APPLICATION_MIGRATIONS };
