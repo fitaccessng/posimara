@@ -774,6 +774,12 @@ function configureBachsDependencies(dependencies = {}) {
 }
 
 function sanitizeBachsError(error) {
+  if (error?.code === 'BACHS_PROVIDER_REJECTED'
+    && Number.isInteger(error.statusCode)
+    && error.statusCode >= 400
+    && error.statusCode <= 599) {
+    return `BACHS_PROVIDER_REJECTED_${error.statusCode}`;
+  }
   return /^[A-Z0-9_]{1,60}$/.test(error?.code || '') ? error.code : 'BACHS_REQUEST_FAILED';
 }
 

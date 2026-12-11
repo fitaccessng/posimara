@@ -259,7 +259,7 @@ test('Bachs Connect provisions asynchronously, creates connected-account checkou
     const failedProvision = db.prepare('SELECT * FROM bachs_business_accounts WHERE business_id=?').get(businessId);
     assert.equal(failedProvision.status, 'pending');
     assert.equal(failedProvision.attempts, 1);
-    assert.equal(failedProvision.last_error_code, 'BACHS_PROVIDER_REJECTED');
+    assert.equal(failedProvision.last_error_code, 'BACHS_PROVIDER_REJECTED_503');
     db.prepare('UPDATE bachs_business_accounts SET next_attempt_at=CURRENT_TIMESTAMP WHERE business_id=?').run(businessId);
     const retryProvision = await drainBachsAccountQueue();
     assert.equal(retryProvision.succeeded, 1);
