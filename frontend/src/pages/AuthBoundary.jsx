@@ -6,6 +6,7 @@ import {
 import { Link, Navigate, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import './workspace-shell.css';
 import './dashboard-redesign.css';
+import './workspace-polish.css';
 import PageSkeleton from './PageSkeleton.jsx';
 import { useSession } from '../useSession.js';
 import { NotificationBell } from './NotificationInbox.jsx';

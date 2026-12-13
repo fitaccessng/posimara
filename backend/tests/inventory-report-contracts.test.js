@@ -39,6 +39,8 @@ async function register(server, label) {
     }),
   });
   assert.equal(result.response.status, 201);
+  db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+    .run(result.body.user.business_id);
   return result.body;
 }
 

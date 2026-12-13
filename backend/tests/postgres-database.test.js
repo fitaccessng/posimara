@@ -61,6 +61,7 @@ test('PostgreSQL query errors are sanitized', async () => {
   const { FakePool } = fakePoolClass({
     failQuery: Object.assign(new Error('password leaked by driver'), { code: '28P01' }),
   });
+
   const database = createPostgresDatabase({
     connectionString: 'postgres://user:secret@localhost:5432/pos',
     PoolClass: FakePool,
@@ -71,6 +72,21 @@ test('PostgreSQL query errors are sanitized', async () => {
     assert.doesNotMatch(error.message, /password|secret|localhost/);
     return true;
   });
+});
+
+test('PostgreSQL quota trigger details survive driver sanitization as a safe machine code', () => {
+  const error = new PostgresDatabaseError(
+    'transaction query',
+    Object.assign(new Error('PIM_QUOTA:branches'), { code: '23514' }),
+  );
+  assert.equal(error.message, 'PostgreSQL transaction query failed.');
+  assert.equal(error.quota, 'branches');
+  const unsafe = new PostgresDatabaseError(
+    'transaction query',
+    Object.assign(new Error('private data'), { code: '23514' }),
+  );
+  assert.equal(unsafe.quota, undefined);
+  assert.doesNotMatch(unsafe.message, /private data/);
 });
 
 test('PostgreSQL transaction commits and always releases its checked-out client', async () => {

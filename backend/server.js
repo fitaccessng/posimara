@@ -9,6 +9,7 @@ const jwt = require('jsonwebtoken');
 const QRCode = require('qrcode');
 const Database = require('better-sqlite3');
 const { randomUUID, createHash, randomBytes } = require('crypto');
+const { PLAN_CATALOG, QUOTA_CODES } = require('./plan-catalog');
 const {
   createCipheriv, createDecipheriv, createHmac, timingSafeEqual,
 } = require('crypto');
@@ -20,7 +21,7 @@ const { mountFrontend } = require('./frontend');
 const { isValidProductImage } = require('./product-validation');
 const { createPinnedHttpsLookup } = require('./pinned-https-lookup');
 const {
-  ensurePlatformSchema, enforceFeature, installPlatformAdminRoutes,
+  ensurePlatformSchema, effectiveFeature, enforceFeature, installPlatformAdminRoutes,
 } = require('./platform-admin');
 // Tests provide their own isolated environment. In particular, never load a
 // developer's local .env while running the test suite.
@@ -1464,6 +1465,16 @@ function authenticateApiKey(token, req, res, next) {
   req.user = { ...authenticatedUser, role: key.role };
   req.authenticatedWithApiKey = true;
   req.apiKeyId = key.api_key_id;
+  const apiKeyEntitlement = effectiveFeature(db, {
+    feature: 'api_keys', businessId: req.user.business_id, userId: req.user.id,
+  });
+  if (!apiKeyEntitlement.enabled) {
+    return res.status(403).json({
+      message: 'API keys require a Business plan.',
+      code: 'FEATURE_DISABLED',
+      feature: 'api_keys',
+    });
+  }
   return next();
 }
 
@@ -1505,6 +1516,22 @@ function authRequired(req, res, next) {
     return res.status(401).json({ message: 'Invalid or expired token' });
   }
 }
+
+app.use(['/api/developer-keys', '/api/api-keys'], authRequired, enforceFeature(db, 'api_keys'));
+app.use('/api/inventory/transfers', authRequired, enforceFeature(db, 'stock_transfers'));
+app.use([
+  '/api/reports/analytics', '/api/reports/expenses',
+  '/api/reports/products', '/api/reports/best-selling-products',
+  '/api/reports/best-sellers', '/api/reports/inventory', '/api/reports/payments',
+  '/api/reports/branches', '/api/reports/branch-performance',
+  '/api/reports/profit-and-loss', '/api/reports/profit-loss',
+  '/api/reports/cashiers', '/api/reports/cashier-performance',
+  '/api/reports/refunds', '/api/staff/:staffId/sales',
+], authRequired, enforceFeature(db, 'advanced_reports'));
+app.use('/api/integrations', (req, res, next) => {
+  if (req.path.startsWith('/webhooks/')) return next();
+  return authRequired(req, res, () => enforceFeature(db, 'integrations')(req, res, next));
+});
 
 function fromBusiness(req) {
   return req.user?.business_id;
@@ -2518,6 +2545,160 @@ function runMigrations() {
     `);
     db.exec('INSERT INTO schema_migrations (version) VALUES (28)');
   })();
+  const planCatalogColumns = db.prepare('PRAGMA table_info(plan_catalog)').all();
+  const planCatalogColumnNames = new Set(planCatalogColumns.map((column) => column.name));
+  if (!planCatalogColumnNames.has('billing_interval') && planCatalogColumnNames.has('interval')) {
+    db.exec(`ALTER TABLE plan_catalog ADD COLUMN billing_interval TEXT NOT NULL DEFAULT 'month'`);
+    db.exec(`UPDATE plan_catalog SET billing_interval = COALESCE(interval, 'month') WHERE billing_interval IS NULL OR billing_interval = ''`);
+  }
+
+  if (!isApplied(29)) db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS plan_catalog (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        price INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        billing_interval TEXT NOT NULL DEFAULT 'month',
+        limits_json TEXT NOT NULL,
+        features_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS business_subscriptions (
+        business_id TEXT PRIMARY KEY,
+        plan_id TEXT NOT NULL REFERENCES plan_catalog(id),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+        assignment_source TEXT NOT NULL DEFAULT 'manual',
+        assigned_by TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (business_id) REFERENCES businesses(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_business_subscriptions_plan ON business_subscriptions(plan_id);
+    `);
+    const insertPlan = db.prepare(`
+      INSERT INTO plan_catalog (id,name,price,currency,billing_interval,limits_json,features_json)
+      VALUES (@id,@name,@price,@currency,@interval,@limits,@features)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,
+        currency=excluded.currency,billing_interval=excluded.billing_interval,
+        limits_json=excluded.limits_json,features_json=excluded.features_json,
+        updated_at=CURRENT_TIMESTAMP
+    `);
+    for (const plan of PLAN_CATALOG) {
+      insertPlan.run({
+        ...plan,
+        limits: JSON.stringify(plan.limits),
+        features: JSON.stringify(plan.features),
+      });
+    }
+    db.prepare(`
+      INSERT OR IGNORE INTO business_subscriptions (business_id,plan_id)
+      SELECT id,'basic' FROM businesses
+    `).run();
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS plan_quota_branch_insert
+      BEFORE INSERT ON branches WHEN NEW.is_active = 1 BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM branches WHERE business_id=NEW.business_id AND is_active=1)
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.branches') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),1)
+        THEN RAISE(ABORT,'PIM_QUOTA:branches') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS plan_quota_branch_reactivate
+      BEFORE UPDATE OF is_active ON branches
+      WHEN NEW.is_active=1 AND OLD.is_active=0 BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM branches WHERE business_id=NEW.business_id AND is_active=1)
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.branches') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),1)
+        THEN RAISE(ABORT,'PIM_QUOTA:branches') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS plan_quota_user_insert
+      BEFORE INSERT ON users WHEN NEW.status='active' BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM users WHERE business_id=NEW.business_id AND status='active')
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.seats') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),2)
+        THEN RAISE(ABORT,'PIM_QUOTA:seats') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS plan_quota_user_reactivate
+      BEFORE UPDATE OF status ON users
+      WHEN NEW.status='active' AND OLD.status<>'active' BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM users WHERE business_id=NEW.business_id AND status='active')
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.seats') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),2)
+        THEN RAISE(ABORT,'PIM_QUOTA:seats') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS plan_quota_product_insert
+      BEFORE INSERT ON products WHEN NEW.status='active' BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM products WHERE business_id=NEW.business_id AND status='active')
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.products') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),500)
+        THEN RAISE(ABORT,'PIM_QUOTA:products') END;
+      END;
+      CREATE TRIGGER IF NOT EXISTS plan_quota_product_reactivate
+      BEFORE UPDATE OF status ON products
+      WHEN NEW.status='active' AND OLD.status<>'active' BEGIN
+        SELECT CASE WHEN
+          (SELECT COUNT(*) FROM products WHERE business_id=NEW.business_id AND status='active')
+          >= COALESCE((SELECT CAST(json_extract(p.limits_json,'$.products') AS INTEGER)
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active'),500)
+        THEN RAISE(ABORT,'PIM_QUOTA:products') END;
+      END;
+    `);
+    db.exec('INSERT INTO schema_migrations (version) VALUES (29)');
+  })();
+  if (!isApplied(30)) db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS subscription_purchases (
+        id TEXT PRIMARY KEY,
+        business_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        billing_cycle TEXT NOT NULL CHECK (billing_cycle IN ('monthly','annual')),
+        amount INTEGER NOT NULL,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','paid','cancelled','expired')),
+        provider TEXT NOT NULL DEFAULT 'bachs',
+        checkout_id TEXT,
+        checkout_url TEXT,
+        checkout_expires_at INTEGER,
+        external_reference TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (business_id) REFERENCES businesses(id),
+        FOREIGN KEY (plan_id) REFERENCES plan_catalog(id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_subscription_purchases_business
+        ON subscription_purchases(business_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_subscription_purchases_checkout
+        ON subscription_purchases(checkout_id);
+    `);
+    db.exec('INSERT INTO schema_migrations (version) VALUES (30)');
+  })();
+  if (!isApplied(31)) db.transaction(() => {
+    db.exec(`
+      UPDATE subscription_purchases AS older
+      SET status='expired',updated_at=CURRENT_TIMESTAMP
+      WHERE status='pending' AND EXISTS (
+        SELECT 1 FROM subscription_purchases newer
+        WHERE newer.business_id=older.business_id AND newer.status='pending'
+          AND (newer.created_at > older.created_at
+            OR (newer.created_at = older.created_at AND newer.id > older.id))
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_subscription_purchases_one_pending_per_business
+        ON subscription_purchases(business_id) WHERE status='pending';
+    `);
+    db.exec('INSERT INTO schema_migrations (version) VALUES (31)');
+  })();
 }
 
 function listProducts(businessId, search = '') {
@@ -2951,6 +3132,8 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
   db.transaction(() => {
     db.prepare('INSERT INTO businesses (id, name, email, phone, currency, timezone) VALUES (?, ?, ?, ?, ?, ?)')
       .run(businessId, businessName, email, '', 'NGN', 'Africa/Lagos');
+    db.prepare('INSERT INTO business_subscriptions (business_id, plan_id) VALUES (?, ?)')
+      .run(businessId, 'basic');
     db.prepare('INSERT INTO branches (id, business_id, name, address) VALUES (?, ?, ?, ?)')
       .run(branchId, businessId, 'Main Branch', 'Head Office');
     const passwordHash = bcrypt.hashSync(password, 10);
@@ -3083,6 +3266,25 @@ function getBachsBusinessReadiness(businessId) {
     balancesAndTransactionsAvailable: false,
     payoutsAvailable: payoutReadiness.available,
     payoutBlocker: payoutReadiness.blocker || 'A usable payout destination is required for every withdrawal.',
+  };
+}
+
+function getSubscriptionCheckoutReadiness() {
+  const configuration = getBachsConfiguration();
+  const blockers = [];
+  if (!configuration.configured) blockers.push(configuration.code);
+  if (!configuration.webhookSecret) blockers.push('BACHS_WEBHOOK_SECRET_NOT_CONFIGURED');
+  if (!getPublicAppUrl()) blockers.push('PUBLIC_APP_URL_NOT_CONFIGURED');
+  if (process.env.NODE_ENV === 'production' && configuration.environment !== 'live') {
+    blockers.push('BACHS_LIVE_ENVIRONMENT_REQUIRED_FOR_PRODUCTION');
+  }
+  if (configuration.configured && configuration.environment === 'live') {
+    if (!configuration.checkoutExpiryCompatible) blockers.push('BACHS_CHECKOUT_EXPIRY_NOT_CONFIRMED');
+  }
+  return {
+    available: blockers.length === 0,
+    environment: configuration.configured ? configuration.environment : 'not_configured',
+    blockers: [...new Set(blockers)],
   };
 }
 
@@ -5488,8 +5690,79 @@ function processBachsWebhook(req, res) {
       .run(eventId, payloadHash, eventType);
     return res.json({ received: true, ignored: true });
   }
-  if (typeof connectedAccountId !== 'string' || typeof dataCheckoutId !== 'string') {
-    return res.status(400).json({ code: 'INVALID_BACHS_EVENT', message: 'Connected account and checkout session identifiers are required.' });
+  if (typeof dataCheckoutId !== 'string') {
+    return res.status(400).json({ code: 'INVALID_BACHS_EVENT', message: 'A checkout session identifier is required.' });
+  }
+
+  const subscriptionPurchase = db.prepare(`
+    SELECT sp.*
+    FROM subscription_purchases sp
+    WHERE sp.checkout_id = ?
+  `).get(dataCheckoutId);
+
+  if (subscriptionPurchase) {
+    const platformAccountId = String(process.env.BACHS_PLATFORM_ACCOUNT_ID || '').trim();
+    if (platformAccountId && connectedAccountId !== platformAccountId) {
+      return res.status(409).json({ code: 'BACHS_ACCOUNT_MISMATCH', message: 'Webhook account does not match the platform subscription account.' });
+    }
+    if (data.amount === undefined || parseProviderAmount(data.amount) !== subscriptionPurchase.amount
+      || String(data.currency || '').toUpperCase() !== String(subscriptionPurchase.currency || '').toUpperCase()) {
+      return res.status(409).json({ code: 'BACHS_AMOUNT_OR_CURRENCY_MISMATCH', message: 'Provider amount or currency does not match the subscription purchase.' });
+    }
+
+    const collectionSucceeded = eventType === 'collection.succeeded'
+      || data.status === 'SUCCEEDED'
+      || data.collection?.status === 'succeeded'
+      || data.collection_status === 'succeeded'
+      || data.collection_succeeded === true;
+    const paymentPaid = eventType === 'checkout.completed' && data.payment_status === 'paid';
+    if (!collectionSucceeded && !paymentPaid) {
+      return res.json({ received: true, ignored: true });
+    }
+
+    try {
+      const result = db.transaction(() => {
+        const seen = db.prepare('SELECT payload_hash FROM bachs_webhook_events WHERE event_id = ?').get(eventId);
+        if (seen) {
+          if (seen.payload_hash !== payloadHash) return { error: 'event_id_reused' };
+          return { duplicate: true };
+        }
+        if (subscriptionPurchase.status !== 'pending') {
+          db.prepare('INSERT INTO bachs_webhook_events (event_id,payload_hash,event_type) VALUES (?,?,?)')
+            .run(eventId, payloadHash, eventType);
+          return { duplicate: true };
+        }
+        db.prepare(`
+          UPDATE subscription_purchases
+          SET status='paid', external_reference=?, updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status='pending'
+        `).run(dataCheckoutId, subscriptionPurchase.id);
+        db.prepare(`
+          UPDATE business_subscriptions
+          SET plan_id=?, status='active', assignment_source='paid', assigned_by=NULL, updated_at=CURRENT_TIMESTAMP
+          WHERE business_id=?
+        `).run(subscriptionPurchase.plan_id, subscriptionPurchase.business_id);
+        db.prepare('INSERT INTO bachs_webhook_events (event_id,payload_hash,event_type) VALUES (?,?,?)')
+          .run(eventId, payloadHash, eventType);
+        recordAudit({
+          businessId: subscriptionPurchase.business_id,
+          actorId: null,
+          action: 'subscription.paid',
+          details: { purchaseId: subscriptionPurchase.id, planId: subscriptionPurchase.plan_id, checkoutId: dataCheckoutId },
+        });
+        return { duplicate: false, activated: true };
+      }).immediate();
+      if (result.error === 'event_id_reused') {
+        return res.status(409).json({ code: 'BACHS_EVENT_ID_REUSED', message: 'Event ID was reused with a different payload.' });
+      }
+      return res.json({ received: true, duplicate: result.duplicate, activated: Boolean(result.activated) });
+    } catch {
+      return res.status(500).json({ code: 'BACHS_SUBSCRIPTION_UPDATE_FAILED', message: 'Verified payment could not activate the subscription; provider retry is safe.' });
+    }
+  }
+
+  if (typeof connectedAccountId !== 'string') {
+    return res.status(400).json({ code: 'INVALID_BACHS_EVENT', message: 'A connected account identifier is required for this payment.' });
   }
 
   const orderData = db.prepare(
@@ -6099,6 +6372,15 @@ app.post('/api/staff', authRequired, requirePermission('staff.manage'), (req, re
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ message: 'Invalid staff payload', errors: parsed.error.flatten() });
+  }
+  if (parsed.data.role !== 'Cashier' && !effectiveFeature(db, {
+    feature: 'staff', businessId: fromBusiness(req), userId: req.user.id,
+  }).enabled) {
+    return res.status(403).json({
+      message: 'Custom staff roles require a Pro plan.',
+      code: 'FEATURE_DISABLED',
+      feature: 'staff',
+    });
   }
   if (['Owner', 'Administrator', 'Manager'].includes(parsed.data.role) && !['Owner', 'Administrator'].includes(req.user.role)) {
     return res.status(403).json({ message: 'Only an owner or administrator can grant elevated staff roles.' });
@@ -7329,11 +7611,11 @@ app.get('/api/branches/:branchId/inventory', authRequired, requirePermission('in
 });
 
 // Staff, role directory, and audit history. Passwords are never returned by these APIs.
-app.get('/api/staff/roles', authRequired, requirePermission('staff.view'), (req, res) => {
+app.get('/api/staff/roles', authRequired, requirePermission('staff.view'), enforceFeature(db, 'staff'), (req, res) => {
   res.json(ALLOWED_ROLES.map((name) => ({ name, permissions: ROLE_PERMISSIONS[name] || [] })));
 });
 
-app.get('/api/staff/activity', authRequired, requirePermission('staff.view'), (req, res) => {
+app.get('/api/staff/activity', authRequired, requirePermission('staff.view'), enforceFeature(db, 'staff'), (req, res) => {
   const parsed = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100), before: z.string().optional() }).safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ message: 'Invalid activity query' });
   const rows = db.prepare(
@@ -7363,6 +7645,15 @@ app.patch('/api/staff/:staffId', authRequired, requirePermission('staff.manage')
     branchIds: z.array(z.string().min(1)).max(100).optional(),
   }).refine((value) => Object.keys(value).length > 0).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ message: 'Invalid staff update payload', errors: parsed.error.flatten() });
+  if (parsed.data.role !== undefined && !effectiveFeature(db, {
+    feature: 'staff', businessId: fromBusiness(req), userId: req.user.id,
+  }).enabled) {
+    return res.status(403).json({
+      message: 'Staff role management requires a Pro plan.',
+      code: 'FEATURE_DISABLED',
+      feature: 'staff',
+    });
+  }
   const businessId = fromBusiness(req);
   const member = db.prepare(
     `SELECT u.id, u.role, s.id AS staff_member_id FROM users u JOIN staff_members s ON s.user_id = u.id AND s.business_id = u.business_id
@@ -7699,6 +7990,230 @@ app.get('/api/business', authRequired, requirePermission('settings.manage'), (re
   ).get(fromBusiness(req));
   const { logo_data_url: logoDataUrl, ...profile } = business;
   return res.json({ ...profile, logoDataUrl: logoDataUrl || null });
+});
+
+app.post('/api/business/subscription/checkout', authRequired, async (req, res) => {
+  if (req.user.role !== 'Owner') {
+    return res.status(403).json({ code: 'OWNER_REQUIRED', message: 'Only the business owner can purchase a plan.' });
+  }
+
+  const parsed = z.object({
+    planId: z.enum(['basic', 'pro', 'business']),
+    billingCycle: z.enum(['monthly', 'annual']).default('monthly'),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ code: 'INVALID_PLAN_CHECKOUT', message: 'A valid plan and billing cycle are required.' });
+
+  const businessId = fromBusiness(req);
+  const current = db.prepare('SELECT plan_id FROM business_subscriptions WHERE business_id = ?').get(businessId);
+  if (current?.plan_id === parsed.data.planId) {
+    return res.status(409).json({ code: 'PLAN_ALREADY_ACTIVE', message: 'This plan is already active on your workspace.' });
+  }
+
+  const plan = PLAN_CATALOG.find((item) => item.id === parsed.data.planId);
+  if (!plan) return res.status(400).json({ code: 'INVALID_PLAN', message: 'The requested plan is unavailable.' });
+
+  const monthlyAmount = plan.price * 100;
+  const amount = parsed.data.billingCycle === 'annual' ? Math.round(monthlyAmount * 12 * 0.8) : monthlyAmount;
+  const readiness = getSubscriptionCheckoutReadiness();
+  const configuration = getBachsConfiguration();
+  if (!readiness.available) {
+    const notConfigured = !configuration.configured;
+    return res.status(503).json({
+      code: notConfigured ? 'BACHS_NOT_CONFIGURED' : 'BACHS_COLLECTION_NOT_READY',
+      message: notConfigured
+        ? 'Plan payment is unavailable because Bachs is not configured on this server.'
+        : 'Plan payment is unavailable until Bachs checkout setup is complete.',
+      blockers: readiness.blockers,
+    });
+  }
+
+  let purchase = db.prepare(
+    `SELECT * FROM subscription_purchases
+     WHERE business_id=? AND status='pending'
+     ORDER BY created_at DESC LIMIT 1`
+  ).get(businessId);
+  if (purchase) {
+    if (purchase.plan_id !== plan.id || purchase.billing_cycle !== parsed.data.billingCycle) {
+      return res.status(409).json({
+        code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+        message: 'A plan checkout is already pending. Complete or wait for it to expire before choosing another plan.',
+      });
+    }
+    if (purchase.checkout_url
+      && (!purchase.checkout_expires_at || purchase.checkout_expires_at > Math.floor(Date.now() / 1000))) {
+      return res.json({
+        checkoutUrl: purchase.checkout_url,
+        purchaseId: purchase.id,
+        reference: purchase.external_reference,
+        amount: formatMoney(purchase.amount),
+        currency: purchase.currency,
+        status: 'pending',
+      });
+    }
+    if (purchase.checkout_expires_at && purchase.checkout_expires_at <= Math.floor(Date.now() / 1000)) {
+      db.prepare(
+        `UPDATE subscription_purchases SET status='expired',updated_at=CURRENT_TIMESTAMP
+         WHERE id=? AND status='pending'`
+      ).run(purchase.id);
+      purchase = null;
+    }
+  }
+
+  if (!purchase) {
+    purchase = db.transaction(() => {
+      let pending = db.prepare(
+        `SELECT * FROM subscription_purchases
+         WHERE business_id=? AND status='pending' LIMIT 1`
+      ).get(businessId);
+      if (!pending) {
+        const newPurchase = {
+          id: randomUUID(),
+          external_reference: `SUB-${randomBytes(8).toString('hex').toUpperCase()}`,
+          amount,
+          currency: 'USD',
+        };
+        db.prepare(`
+          INSERT INTO subscription_purchases
+            (id,business_id,plan_id,billing_cycle,amount,currency,status,provider,external_reference)
+          VALUES (?,?,?,?,?,?,'pending','bachs',?)
+        `).run(newPurchase.id, businessId, plan.id, parsed.data.billingCycle, amount, newPurchase.currency, newPurchase.external_reference);
+        pending = db.prepare(
+          `SELECT * FROM subscription_purchases
+           WHERE business_id=? AND status='pending' LIMIT 1`
+        ).get(businessId);
+      }
+      return pending;
+    }).immediate();
+    if (purchase.plan_id !== plan.id || purchase.billing_cycle !== parsed.data.billingCycle) {
+      return res.status(409).json({
+        code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+        message: 'A plan checkout is already pending. Complete or wait for it to expire before choosing another plan.',
+      });
+    }
+  }
+
+  try {
+    const appUrl = getPublicAppUrl();
+    const body = {
+      pricing: {
+        amount: formatMinorUnitAmount(purchase.amount),
+        currency: purchase.currency,
+      },
+      reference: purchase.external_reference,
+      metadata: {
+        posimara_subscription_purchase_id: purchase.id,
+        posimara_business_id: businessId,
+        posimara_plan_id: plan.id,
+        posimara_billing_cycle: parsed.data.billingCycle,
+      },
+      success_url: `${appUrl}/subscription?payment=success&reference=${encodeURIComponent(purchase.external_reference)}`,
+      cancel_url: `${appUrl}/subscription?payment=cancelled&reference=${encodeURIComponent(purchase.external_reference)}`,
+    };
+
+    const response = await bachsRequest(configuration, 'POST', '/v1/checkout-sessions', body, {
+      idempotencyKey: `bachs-subscription-${purchase.id}`,
+    });
+    const data = response?.data && typeof response.data === 'object' ? response.data : response;
+    const checkoutId = data?.checkout_id;
+    const checkoutUrl = data?.checkout_url;
+    const expiresAtMs = typeof data?.expires_at === 'string' ? Date.parse(data.expires_at) : NaN;
+    const checkoutExpiresAt = Number.isFinite(expiresAtMs) ? Math.floor(expiresAtMs / 1000) : null;
+    let parsedUrl;
+    try { parsedUrl = new URL(checkoutUrl); } catch { parsedUrl = null; }
+    if (typeof checkoutId !== 'string' || !parsedUrl || parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password) {
+      return res.status(502).json({ code: 'BACHS_INVALID_CHECKOUT_RESPONSE', message: 'Bachs did not return a valid hosted checkout.' });
+    }
+
+    db.prepare(`
+      UPDATE subscription_purchases
+      SET checkout_id=?,checkout_url=?,checkout_expires_at=?,updated_at=CURRENT_TIMESTAMP
+      WHERE id=? AND business_id=? AND status='pending'
+    `).run(checkoutId, parsedUrl.toString(), checkoutExpiresAt, purchase.id, businessId);
+
+    recordAudit({
+      businessId,
+      actorId: req.user.id,
+      action: 'subscription.checkout.created',
+      details: { purchaseId: purchase.id, planId: plan.id, billingCycle: parsed.data.billingCycle, amount: purchase.amount, reference: purchase.external_reference },
+    });
+
+    return res.json({
+      checkoutUrl: parsedUrl.toString(),
+      purchaseId: purchase.id,
+      reference: purchase.external_reference,
+      amount: formatMoney(purchase.amount),
+      currency: purchase.currency,
+      status: 'pending',
+    });
+  } catch (error) {
+    return res.status(502).json({ code: sanitizeBachsError(error), message: 'Bachs checkout could not be created. No payment was taken.' });
+  }
+});
+
+app.get('/api/business/subscription/checkout-readiness', authRequired, (req, res) => {
+  const readiness = getSubscriptionCheckoutReadiness();
+  return res.json({
+    ...readiness,
+    message: readiness.available
+      ? 'Secure plan checkout is ready.'
+      : 'Plan checkout is not ready. Complete the listed payment setup requirements.',
+  });
+});
+
+app.get('/api/business/subscription', authRequired, (req, res) => {
+  try {
+    const businessId = fromBusiness(req);
+    const subscription = db.prepare(
+      `SELECT s.business_id AS businessId,s.plan_id AS planId,s.status,
+              s.updated_at AS updatedAt,p.name AS planName,p.price,p.currency,p.billing_interval,
+              p.limits_json,p.features_json
+       FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+       WHERE s.business_id=?`
+    ).get(businessId);
+
+    if (!subscription) {
+      const fallbackPlan = PLAN_CATALOG.find((plan) => plan.id === 'basic') || PLAN_CATALOG[0];
+      return res.json({
+        businessId,
+        planId: fallbackPlan?.id || 'basic',
+        status: 'active',
+        updatedAt: null,
+        plan: fallbackPlan ? {
+          id: fallbackPlan.id,
+          name: fallbackPlan.name,
+          price: fallbackPlan.price,
+          currency: fallbackPlan.currency,
+          interval: fallbackPlan.interval,
+          limits: fallbackPlan.limits,
+          features: fallbackPlan.features,
+        } : null,
+      });
+    }
+
+    let limits;
+    let features;
+    try { limits = JSON.parse(subscription.limits_json); } catch { limits = {}; }
+    try { features = JSON.parse(subscription.features_json); } catch { features = []; }
+
+    return res.json({
+      businessId: subscription.businessId,
+      planId: subscription.planId,
+      status: subscription.status,
+      updatedAt: subscription.updatedAt,
+      plan: {
+        id: subscription.planId,
+        name: subscription.planName,
+        price: subscription.price,
+        currency: subscription.currency,
+        interval: subscription.billing_interval,
+        limits,
+        features,
+      },
+    });
+  } catch (error) {
+    console.error('Subscription lookup failed:', error?.message || error);
+    return res.status(500).json({ message: 'Subscription details could not be loaded.' });
+  }
 });
 
 app.patch('/api/business', authRequired, requirePermission('settings.manage'), (req, res) => {
@@ -8977,6 +9492,15 @@ app.post('/api/integrations/webhooks/:provider/:integrationId', integrationWebho
   if (!integration?.credentials_encrypted || integration.status === 'disconnected') {
     return res.status(404).json({ code: 'INTEGRATION_NOT_FOUND', message: 'Webhook integration not found.' });
   }
+  if (!effectiveFeature(db, {
+    feature: 'integrations', businessId: integration.business_id,
+  }).enabled) {
+    return res.status(403).json({
+      code: 'FEATURE_DISABLED',
+      feature: 'integrations',
+      message: 'Third-party integrations require a Business plan.',
+    });
+  }
   let credentials;
   try {
     credentials = decryptIntegrationCredentials(integration.credentials_encrypted);
@@ -9038,7 +9562,8 @@ app.post('/api/integrations/webhooks/:provider/:integrationId', integrationWebho
 });
 
 // Offline uploads use a client-supplied idempotency key and are processed as cash sales.
-app.post('/api/offline/sync', authRequired, requirePermission('orders.create'), (req, res) => {
+app.post('/api/offline/sync', authRequired, requirePermission('orders.create'),
+  enforceFeature(db, 'offline_sync'), (req, res) => {
   const parsed = z.object({
     clientId: z.string().trim().min(8).max(120),
     orders: z.array(z.object({
@@ -9158,6 +9683,15 @@ if (process.env.NODE_ENV === 'production') {
 }
 
 app.use((error, req, res, next) => {
+  const quota = String(error?.message || '').match(/PIM_QUOTA:(branches|products|seats)/);
+  if (quota) {
+    const kind = quota[1];
+    return res.status(403).json({
+      code: QUOTA_CODES[kind],
+      quota: kind,
+      message: `Your plan limit for ${kind} has been reached. Upgrade your plan or remove existing ${kind}.`,
+    });
+  }
   console.error(error);
   res.status(500).json({ message: 'Internal server error' });
 });

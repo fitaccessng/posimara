@@ -1,10 +1,11 @@
-import { copyrightYear, PublicStyles, Brand } from "../../PublicPagesShared.jsx";
+import { PublicStyles } from "../../PublicPagesShared.jsx";
+import { PublicSiteFooter, PublicSiteHeader } from "../../PublicSiteChrome.jsx";
 
 export function About() {
   return (
     <div className="imara-public">
       <PublicStyles />
-      <header className="imara-wrap imara-header"><Brand /><nav className="imara-nav" aria-label="Main navigation"><a href="/about" aria-current="page">Our story</a><a href="/pricing">Pricing</a><a href="/contact">Contact</a><a className="imara-nav-cta" href="/register">Get started <span aria-hidden="true">↗</span></a></nav></header>
+      <PublicSiteHeader active="about" />
       <main>
         <section className="imara-wrap" style={{ display: 'grid', gridTemplateColumns: '1fr .85fr', gap: 80, paddingBlock: 92, alignItems: 'center' }}>
           <div><p className="imara-kicker">Why we’re here</p><h1 className="imara-display imara-serif">Good business<br />should feel <em>good.</em></h1><p className="imara-copy" style={{ marginTop: 27 }}>POS.IMARA began with a simple thought: running a shop is already demanding. Your tools should make the work lighter, not add another layer to it.</p></div>
@@ -26,7 +27,7 @@ export function About() {
           <div><p className="imara-kicker">Let’s make room for what’s next</p><h2 className="imara-serif" style={{ margin: 0, color: 'var(--forest)', fontSize: 42, fontWeight: 400 }}>Your next chapter starts here.</h2></div><a className="imara-button" href="/register">Get started <span aria-hidden="true">↗</span></a>
         </section>
       </main>
-      <footer className="imara-wrap imara-footer"><span>© {copyrightYear} POS.IMARA · Commerce, with care.</span><div className="imara-footer-links"><a href="/pricing">Pricing</a><a href="/contact">Contact</a><a href="/login">Sign in</a></div></footer>
+      <PublicSiteFooter />
       <style>{`@media(max-width:760px){.imara-public main>section:first-child{grid-template-columns:1fr!important;gap:40px!important;padding-block:58px!important}.imara-public main>section:nth-child(2)>div{grid-template-columns:1fr!important;gap:24px!important}.imara-public main>section:nth-child(3){align-items:flex-start!important;flex-direction:column!important}.imara-public main>section:nth-child(3) h2{font-size:34px!important}}`}</style>
     </div>
   );

@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
+const { quotaResponse } = require('./postgres-plan-entitlements');
 
 const cents = (value) => Math.round(Number(value) * 100);
 const money = (value) => Number((Number(value || 0) / 100).toFixed(2));
@@ -38,8 +39,11 @@ function normalizeOptions(type, value, type2, value2) {
 
 function mountPostgresCatalogRoutes(app, { database, authRequired, requirePermission }) {
   const businessIdFor = (req) => req.user.business_id;
-  const sendError = (res, error) => res.status(error.status || 500)
-    .json({ message: error.status ? error.message : 'Internal server error' });
+  const sendError = (res, error) => {
+    if (quotaResponse(res, error)) return;
+    return res.status(error.status || 500)
+      .json({ message: error.status ? error.message : 'Internal server error' });
+  };
   const audit = (tx, req, action, details) => tx.query(
     `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
      VALUES ($1,$2,$3,$4,$5::jsonb)`,

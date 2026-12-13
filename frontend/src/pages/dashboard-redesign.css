@@ -375,6 +375,84 @@
 .dashboard-primary-grid { padding-top: 15px; }
 .dashboard-columns { padding-top: 15px; }
 
+.dashboard-quick-actions {
+  margin-top: 18px;
+}
+
+.dashboard-quick-heading {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.dashboard-quick-heading .solo-kicker {
+  margin-bottom: 4px;
+}
+
+.dashboard-quick-heading h2 {
+  margin: 0;
+  color: #203126;
+  font: 500 1.15rem/1.3 Georgia, "Times New Roman", serif;
+  letter-spacing: -.025em;
+}
+
+.dashboard-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dashboard-quick-action {
+  display: grid;
+  min-width: 0;
+  min-height: 82px;
+  grid-template-columns: 35px minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid #e1e8e0;
+  border-radius: 8px;
+  color: #24352a;
+  background: #fff;
+  text-decoration: none;
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.dashboard-quick-action:hover {
+  transform: translateY(-2px);
+  border-color: #bed4c0;
+  box-shadow: 0 8px 18px rgb(25 49 32 / 7%);
+}
+
+.dashboard-quick-action:focus-visible {
+  outline: 3px solid rgb(22 128 60 / 28%);
+  outline-offset: 2px;
+}
+
+.dashboard-quick-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid #e4eee5;
+  border-radius: 8px;
+  color: #16803c;
+  background: #f0f7f1;
+}
+
+.dashboard-quick-action strong {
+  min-width: 0;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.dashboard-quick-arrow {
+  color: #829187;
+}
+
 .workspace-nav-links { gap: 5px; padding: 8px 0; }
 .workspace-nav-links a { min-height: 43px; padding: 10px 12px; font-size: 12px; }
 .workspace-nav-links a.active { box-shadow: inset 3px 0 0 var(--workspace-green); }
@@ -470,6 +548,7 @@
 @media (max-width: 1080px) {
   .metric-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric-ribbon .dashboard-metric { min-height: 132px; }
+  .dashboard-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 840px) {
@@ -509,6 +588,10 @@
   .dashboard-page-heading { align-items: flex-end; gap: 12px; }
   .dashboard-page-heading h1 { font-size: clamp(1.8rem, 8vw, 2.25rem); }
   .dashboard-page-heading .solo-intro { max-width: 270px; font-size: 12px; }
+  .dashboard-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .dashboard-quick-action { min-height: 68px; grid-template-columns: 31px minmax(0, 1fr) 12px; gap: 8px; padding: 10px; }
+  .dashboard-quick-icon { width: 30px; height: 30px; }
+  .dashboard-quick-action strong { font-size: 9px; }
   .dashboard-primary-action { min-height: 44px; gap: 7px; padding-inline: 11px; font-size: 11px; }
   .dashboard-primary-action > svg:first-child { width: 15px; }
   .dashboard-primary-action > svg:last-child { display: none; }

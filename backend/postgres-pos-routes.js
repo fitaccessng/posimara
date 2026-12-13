@@ -4,6 +4,9 @@ const bcrypt = require('bcryptjs');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { z } = require('zod');
 const { isValidProductImage } = require('./product-validation');
+const {
+  quotaResponse, resolvePostgresEntitlement,
+} = require('./postgres-plan-entitlements');
 
 const ROLES = ['Owner', 'Administrator', 'Manager', 'Cashier', 'Inventory Staff', 'Accountant'];
 const cents = (value) => Math.round(Number(value || 0) * 100);
@@ -55,8 +58,11 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
     );
     return result.rows[0]?.id || null;
   };
-  const sendError = (res, error) => res.status(error.status || 500)
-    .json({ message: error.status ? error.message : 'Internal server error' });
+  const sendError = (res, error) => {
+    if (quotaResponse(res, error)) return;
+    return res.status(error.status || 500)
+      .json({ message: error.status ? error.message : 'Internal server error' });
+  };
 
   app.get('/api/branches', authRequired, requirePermission('branches.view'), async (req, res) => {
     try {
@@ -215,6 +221,18 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       branchIds: z.array(z.string().min(1)).max(100).optional(),
     }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ message: 'Invalid staff payload', errors: parsed.error.flatten() });
+    if (parsed.data.role !== 'Cashier') {
+      try {
+        const entitlement = await resolvePostgresEntitlement(database, businessIdFor(req), 'staff');
+        if (!entitlement.enabled) {
+          return res.status(403).json({
+            message: 'Custom staff roles require a Pro plan.',
+            code: 'FEATURE_DISABLED',
+            feature: 'staff',
+          });
+        }
+      } catch (error) { return sendError(res, error); }
+    }
     const { name, email, password, role } = parsed.data;
     if (['Owner', 'Administrator', 'Manager'].includes(role) && !['Owner', 'Administrator'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Only an owner or administrator can grant elevated staff roles.' });

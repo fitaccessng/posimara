@@ -45,6 +45,8 @@ test('business APIs scope records and support inventory, customer, receipt, sett
       }),
     });
     assert.equal(registration.response.status, 201);
+    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id=?")
+      .run(registration.body.user.business_id);
     const businessAuth = { Authorization: 'Bearer ' + registration.body.token };
     const initialBusiness = await request(server, '/api/business', { headers: businessAuth });
     assert.equal(initialBusiness.response.status, 200);

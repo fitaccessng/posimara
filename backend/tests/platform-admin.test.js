@@ -75,6 +75,7 @@ async function request(server, route, options = {}) {
 }
 
 test('platform-admin authentication is separate, scoped directories paginate, and entitlement changes are audited/enforced', async () => {
+  assert.equal(db.prepare('SELECT version FROM schema_migrations WHERE version=29').get().version, 29);
   const businessA = randomUUID();
   const businessB = randomUUID();
   const userA = randomUUID();
@@ -84,6 +85,10 @@ test('platform-admin authentication is separate, scoped directories paginate, an
     .run(businessA, 'Alpha Platform Test', 'alpha@test.invalid');
   db.prepare('INSERT INTO businesses (id, name, email) VALUES (?, ?, ?)')
     .run(businessB, 'Beta Platform Test', 'beta@test.invalid');
+  db.prepare('INSERT INTO business_subscriptions (business_id, plan_id) VALUES (?, ?)')
+    .run(businessA, 'basic');
+  db.prepare('INSERT INTO business_subscriptions (business_id, plan_id) VALUES (?, ?)')
+    .run(businessB, 'basic');
   db.prepare('INSERT INTO branches (id, business_id, name) VALUES (?, ?, ?)')
     .run(branchA, businessA, 'Alpha Main');
   db.prepare(
@@ -143,6 +148,70 @@ test('platform-admin authentication is separate, scoped directories paginate, an
       headers: { Authorization: `Bearer ${platformToken}` },
     });
     assert.equal(tenantApiDenied.response.status, 401);
+    const tenantSubscription = await request(server, '/api/business/subscription', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(tenantSubscription.response.status, 200);
+    assert.equal(tenantSubscription.body.planId, 'basic');
+    assert.equal(tenantSubscription.body.status, 'active');
+    const basicPlans = await request(server, '/api/platform-admin/plans', {
+      headers: { Authorization: `Bearer ${platformToken}` },
+    });
+    assert.deepEqual(basicPlans.body.items.map((plan) => plan.id), ['basic', 'pro', 'business']);
+    assert.deepEqual(basicPlans.body.items.map((plan) => plan.limits), [
+      { branches: 1, products: 500, seats: 2 },
+      { branches: 3, products: 2000, seats: 10 },
+      { branches: 10, products: 10000, seats: 50 },
+    ]);
+
+    const basicStaffRoles = await request(server, '/api/staff/roles', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(basicStaffRoles.response.status, 403);
+    assert.equal(basicStaffRoles.body.code, 'FEATURE_DISABLED');
+    const basicSalesReport = await request(server, '/api/reports/sales', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(basicSalesReport.response.status, 200);
+    const basicAdvancedReport = await request(server, '/api/reports/analytics', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(basicAdvancedReport.response.status, 403);
+    assert.equal(basicAdvancedReport.body.feature, 'advanced_reports');
+    const basicApiKeys = await request(server, '/api/api-keys', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(basicApiKeys.response.status, 403);
+    assert.equal(basicApiKeys.body.feature, 'api_keys');
+    const basicOffline = await request(server, '/api/offline/status', {
+      headers: { Authorization: `Bearer ${tenantToken}` },
+    });
+    assert.equal(basicOffline.response.status, 200);
+    const basicOfflineSync = await request(server, "/api/offline/sync", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + tenantToken },
+      body: JSON.stringify({ clientId: "basic-sync-0001", orders: [] }),
+    });
+    assert.equal(basicOfflineSync.response.status, 403);
+    assert.equal(basicOfflineSync.body.code, "FEATURE_DISABLED");
+    assert.equal(basicOfflineSync.body.feature, "offline_sync");
+    const basicSeat = await request(server, '/api/staff', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({
+        name: 'Basic Cashier', email: `cashier-${userA}@test.invalid`, password: 'cashier-password',
+      }),
+    });
+    assert.equal(basicSeat.response.status, 201);
+    const excessSeat = await request(server, '/api/staff', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({
+        name: 'Extra Cashier', email: `extra-${userA}@test.invalid`, password: 'cashier-password',
+      }),
+    });
+    assert.equal(excessSeat.response.status, 403);
+    assert.equal(excessSeat.body.code, 'SEAT_QUOTA_EXCEEDED');
 
     const directory = await request(server, '/api/platform/businesses?q=Platform%20Test&page=1&limit=1', {
       headers: { Authorization: `Bearer ${platformToken}` },
@@ -181,12 +250,83 @@ test('platform-admin authentication is separate, scoped directories paginate, an
     const subscriptions = await request(server, '/api/platform-admin/subscriptions', {
       headers: { Authorization: `Bearer ${platformToken}` },
     });
-    assert.equal(subscriptions.response.status, 501);
-    assert.deepEqual(subscriptions.body, {
-      available: false,
-      capability: 'subscriptions',
-      message: 'Subscription data is unavailable because this database has no subscription schema.',
+    assert.equal(subscriptions.response.status, 200);
+    assert.equal(subscriptions.body.pagination.total, 2);
+    const assigned = await request(server, `/api/platform-admin/subscriptions/${businessA}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${platformToken}` },
+      body: JSON.stringify({ planId: 'pro' }),
     });
+    assert.equal(assigned.response.status, 200);
+    assert.equal(assigned.body.subscription.planId, 'pro');
+    assert.equal(assigned.body.changed, true);
+    const repeatedAssignment = await request(server, `/api/platform-admin/subscriptions/${businessA}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${platformToken}` },
+      body: JSON.stringify({ planId: 'pro' }),
+    });
+    assert.equal(repeatedAssignment.body.changed, false);
+    const invalidAssignment = await request(server, `/api/platform-admin/subscriptions/${businessA}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${platformToken}` },
+      body: JSON.stringify({ planId: 'free' }),
+    });
+    assert.equal(invalidAssignment.response.status, 400);
+    assert.equal(invalidAssignment.body.code, 'INVALID_PLAN');
+
+    const secondBranch = await request(server, '/api/branches', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ name: 'Pro Branch' }),
+    });
+    assert.equal(secondBranch.response.status, 201);
+
+    db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+      .run(JSON.stringify({ branches: 1, products: 1, seats: 2 }), 'basic');
+    const proProduct = await request(server, '/api/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ name: 'Second Product', sellingPrice: 1, costPrice: 1, quantity: 0 }),
+    });
+    assert.equal(proProduct.response.status, 201);
+    const downgraded = await request(server, `/api/platform-admin/subscriptions/${businessA}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${platformToken}` },
+      body: JSON.stringify({ planId: 'basic' }),
+    });
+    assert.equal(downgraded.response.status, 200);
+    const branchQuota = await request(server, '/api/branches', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ name: 'Over Basic Branch Limit' }),
+    });
+    assert.equal(branchQuota.response.status, 403);
+    assert.equal(branchQuota.body.code, 'BRANCH_QUOTA_EXCEEDED');
+    const productQuota = await request(server, '/api/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ name: 'Over Basic Product Limit', sellingPrice: 1, costPrice: 1, quantity: 0 }),
+    });
+    assert.equal(productQuota.response.status, 403);
+    assert.equal(productQuota.body.code, 'PRODUCT_QUOTA_EXCEEDED');
+    db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+      .run(JSON.stringify({ branches: 1, products: 2, seats: 2 }), 'basic');
+    db.prepare("UPDATE products SET status='inactive' WHERE id=?").run(productId);
+    const fillQuota = await request(server, '/api/products', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ name: 'Fills Product Quota', sellingPrice: 1, costPrice: 1, quantity: 0 }),
+    });
+    assert.equal(fillQuota.response.status, 201);
+    const reactivate = await request(server, `/api/products/${productId}`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${tenantToken}` },
+      body: JSON.stringify({ status: 'active' }),
+    });
+    assert.equal(reactivate.response.status, 403);
+    assert.equal(reactivate.body.code, 'PRODUCT_QUOTA_EXCEEDED');
+    db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+      .run(JSON.stringify({ branches: 1, products: 500, seats: 2 }), 'basic');
     const announcements = await request(server, '/api/platform/announcements', {
       headers: { Authorization: `Bearer ${platformToken}` },
     });
@@ -196,7 +336,7 @@ test('platform-admin authentication is separate, scoped directories paginate, an
     const activityA = await request(server, `/api/platform/businesses/${businessA}/activity`, {
       headers: { Authorization: `Bearer ${platformToken}` },
     });
-    assert.deepEqual(activityA.body.items.map((row) => row.action), ['alpha.test']);
+    assert.ok(activityA.body.items.some((row) => row.action === 'alpha.test'));
     const activityB = await request(server, `/api/platform/businesses/${businessB}/activity`, {
       headers: { Authorization: `Bearer ${platformToken}` },
     });
@@ -248,6 +388,7 @@ test('platform-admin authentication is separate, scoped directories paginate, an
       headers: { Authorization: `Bearer ${platformToken}` },
     });
     assert.ok(audit.body.items.some((row) => row.action === 'feature.override.updated'));
+    assert.ok(audit.body.items.some((row) => row.action === 'business.plan.assigned'));
 
     const logout = await request(server, '/api/platform/auth/logout', {
       method: 'POST', headers: { Authorization: `Bearer ${platformToken}` },

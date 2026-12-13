@@ -68,6 +68,8 @@ test('connectors encrypt credentials, enforce ownership and permissions, perform
   try {
     const owner = await register(server, 'owner');
     const secondOwner = await register(server, 'second');
+    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id IN (?,?)")
+      .run(owner.user.business_id, secondOwner.user.business_id);
     const unauthenticated = await request(server, '/api/integrations');
     assert.equal(unauthenticated.response.status, 401);
 

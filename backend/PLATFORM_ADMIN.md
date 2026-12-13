@@ -26,6 +26,15 @@ path, deletes the payload before creating the first admin, and refuses if any ad
 already exists. Never copy a plaintext password to the Pod or put it in a command,
 environment variable, or file.
 
+To reset an existing production platform-admin password, run
+`npm --prefix backend run platform-admin:reset-pod` from a local interactive
+terminal authenticated with the Hivepod CLI. The command prompts for the email
+and new password without echoing the password, creates the bcrypt hash locally,
+and sends only that hash to the `posimara-prod` Pod in a temporary file. The Pod
+removes the file before updating the active account and its audit log; the update
+also invalidates existing admin sessions. Use a password of 12–72 UTF-8 bytes.
+Do not pass passwords on the command line, in environment variables, or in chat.
+
 ## Authentication
 
 `POST /api/platform/auth/login` accepts `{ "email": "...", "password": "..." }`
@@ -69,26 +78,55 @@ MVP.
 | `GET /api/platform/features/overrides?page=&limit=` | Paginated entitlement overrides. |
 | `PUT /api/platform/features/:featureKey/overrides` | Body: `{ scope, scopeId, enabled, reason, expiresAt?, limits? }`; `scope` is `business`, `user`, or `branch`. Upserts the override; reason and expiry are retained and the change is audited. |
 | `DELETE /api/platform/features/:featureKey/overrides/:scope/:scopeId` | Removes one override and audits the change. |
+| `GET /api/platform/plans` | `{ items: [{ id, name, price, currency, interval, limits, features }] }`. |
+| `GET /api/platform/subscriptions?q=&page=&limit=` | Paginated business subscription assignments. |
+| `PUT /api/platform/subscriptions/:businessId` | Body: `{ "planId": "basic" \| "pro" \| "business" }`; validates the plan, assigns manually, and audits actual changes. Repeating the same active assignment is a no-op. |
+| `GET /api/business/subscription` | Tenant-authenticated, read-only view of the caller's own plan and status. |
 | `GET /api/platform/support/tickets?q=&status=&page=&limit=` | Paginated existing support tickets. |
 | `PATCH /api/platform/support/tickets/:ticketId` | Body supports `{ status?, staffResponse? }`; audited. |
 | `GET /api/platform/announcements?q=&page=&limit=` | Read-only paginated view of existing tenant announcements. |
 | `GET /api/platform/audit?page=&limit=` | Paginated platform-admin audit log. |
 | `GET /api/platform/health` | Authenticated database health check. |
 | `GET /api/platform/capabilities` | Declares implemented and schema-unsupported platform capabilities. |
-| `GET /api/platform/subscriptions` | `501 { available: false, capability: "subscriptions", message }`; no subscription schema exists. |
-| `GET /api/platform/plans` | `501 { available: false, capability: "plans", message }`; no plan schema exists. |
 
 Directories use `q` for global matching and cap `limit` at 100. Feature
 entitlements are resolved branch, then user, then business, then catalog
-default; expired overrides are ignored. Permission middleware applies the
+default; expired overrides are ignored. Overrides retain precedence over plan
+features. Permission middleware applies the
 catalog features to corresponding tenant operations and returns
 `403 { "message": "...", "code": "FEATURE_DISABLED", "feature": "..." }` when
-disabled. The override's `limits` object is stored and returned for policy
-metadata; this foundation does not invent resource quotas without defined
-product-specific quota semantics.
+disabled. Plan quotas are enforced for active branches, active user seats
+(including the owner), and active catalog products (including variations); the
+existing Main Branch and owner each count toward their plan quotas.
+Quota responses use `BRANCH_QUOTA_EXCEEDED`, `SEAT_QUOTA_EXCEEDED`, or
+`PRODUCT_QUOTA_EXCEEDED`.
 
-Subscriptions/plans do not exist in the current database schema. Existing
-announcements are tenant-scoped and require a tenant user creator, so the
+| Plan | Monthly list price | Branches | Products | Seats | Feature summary |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Basic | $5 | 1 | 500 | 2 | POS, inventory, customers, orders, core sales reports |
+| Pro | $10 | 3 | 2,000 | 10 | Basic + staff roles, supplier purchasing, transfers, expenses, refunds, advanced reports |
+| Business | $20 | 10 | 10,000 | 50 | Pro + API keys, integrations, offline cash-sale sync |
+
+These are manual plan assignments only. There is no checkout, recurring billing,
+payment collection, or automated renewal/suspension. Existing and new businesses
+default to Basic. Platform-admin authentication and plan-assignment APIs are
+SQLite-only; the PostgreSQL deployment has no platform-admin authentication,
+so no PostgreSQL plan-assignment endpoint is exposed. PostgreSQL tenant-side
+plan enforcement and manual subscription persistence are implemented; PostgreSQL
+does not have the SQLite platform-admin feature-override schema either.
+
+Advanced report gating currently covers analytics, operational/product,
+inventory/payment/refund, expense, branch and cashier reports; the sales and
+revenue reports remain available on Basic. Branch CRUD is available on all plans
+subject to branch quotas. Some existing multi-purpose settings endpoints remain
+available on Basic because settings also contain core business/POS configuration.
+Only posting offline cash-sale sync is Business-gated; offline status, history,
+and sale lookup remain available with core order access. SQLite-to-PostgreSQL
+imports preserve an existing manual assignment when the source has plan data;
+legacy SQLite sources without that table receive Basic.
+Authenticated integration configuration/sync APIs are Business-gated; inbound
+webhook callbacks remain reachable for configured integrations.
+Existing announcements are tenant-scoped and require a tenant user creator, so the
 platform API exposes a read-only global directory rather than falsifying a
-tenant creator. No platform settings API is claimed. These limitations are
-also returned by `/api/platform/capabilities`.
+tenant creator. No platform settings API is claimed. These limitations are also
+returned by `/api/platform/capabilities`.

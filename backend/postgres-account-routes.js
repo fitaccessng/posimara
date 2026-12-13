@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
+const { quotaResponse, resolvePostgresEntitlement } = require('./postgres-plan-entitlements');
 
 const SETTINGS = {
   workspace: {
@@ -55,7 +56,10 @@ function parseJson(value) {
 
 function mountPostgresAccountRoutes(app, { database, authRequired, requirePermission }) {
   const businessIdFor = (req) => req.user.business_id;
-  const sendError = (res) => res.status(500).json({ message: 'Internal server error' });
+  const sendError = (res, error) => {
+    if (quotaResponse(res, error)) return;
+    return res.status(500).json({ message: 'Internal server error' });
+  };
   const audit = (tx, req, action, details) => tx.query(
     `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
      VALUES ($1,$2,$3,$4,$5::jsonb)`,
@@ -98,7 +102,7 @@ function mountPostgresAccountRoutes(app, { database, authRequired, requirePermis
         ...member, branches: assignments.rows,
         activity: activity.rows.map((row) => ({ ...row, details: parseJson(row.details) })),
       });
-    } catch { return sendError(res); }
+    } catch (error) { return sendError(res, error); }
   });
 
   app.patch('/api/staff/:staffId', authRequired, requirePermission('staff.manage'), async (req, res) => {
@@ -118,6 +122,16 @@ function mountPostgresAccountRoutes(app, { database, authRequired, requirePermis
       );
       const member = found.rows[0];
       if (!member) return res.status(404).json({ message: 'Staff member not found' });
+      if (parsed.data.role !== undefined) {
+        const entitlement = await resolvePostgresEntitlement(database, businessId, 'staff');
+        if (!entitlement.enabled) {
+          return res.status(403).json({
+            message: 'Staff role management requires a Pro plan.',
+            code: 'FEATURE_DISABLED',
+            feature: 'staff',
+          });
+        }
+      }
       if (['Owner', 'Administrator'].includes(member.role) && !['Owner', 'Administrator'].includes(req.user.role)) {
         return res.status(403).json({ message: 'Only an owner or administrator can modify an owner or administrator account.' });
       }
@@ -180,7 +194,7 @@ function mountPostgresAccountRoutes(app, { database, authRequired, requirePermis
         [member.id, businessId],
       );
       return res.json(result.rows[0] || null);
-    } catch { return sendError(res); }
+    } catch (error) { return sendError(res, error); }
   });
 
   app.get('/api/customers', authRequired, requirePermission('customers.view'), async (req, res) => {

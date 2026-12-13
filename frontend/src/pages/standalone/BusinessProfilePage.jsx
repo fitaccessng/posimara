@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiRequest } from '../../api.js';
 import { PageStyles } from '../AnalyticsSettingsShared.jsx';
+import { currencyOptions } from '../currency-options.js';
 import '../settings-pages.css';
 
 const emptyProfile = { name: '', email: '', phone: '', address: '', currency: 'NGN', timezone: 'Africa/Lagos' };
@@ -149,7 +150,10 @@ export function BusinessProfilePage() {
               <label>Business / trading name<input required minLength={2} maxLength={160} value={profile.name} onChange={change('name')} /></label>
               <label>Business email<input type="email" maxLength={254} value={profile.email} onChange={change('email')} /></label>
               <label>Phone<input maxLength={40} value={profile.phone} onChange={change('phone')} /></label>
-              <label>Currency code<input required minLength={3} maxLength={3} pattern="[A-Z]{3}" title="Enter a three-letter uppercase ISO currency code, for example NGN or USD." value={profile.currency} onChange={change('currency')} /></label>
+              <label>Business currency<select required value={profile.currency} onChange={change('currency')}>
+                {!currencyOptions.some((option) => option.code === profile.currency) && <option value={profile.currency}>{profile.currency}</option>}
+                {currencyOptions.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
+              </select></label>
               <label className="wide">Business address<input maxLength={500} value={profile.address} onChange={change('address')} /></label>
               <label className="wide">Timezone<input required maxLength={80} value={profile.timezone} onChange={change('timezone')} placeholder="Africa/Lagos" /><small>Use an IANA timezone name such as Africa/Lagos or Europe/London.</small></label>
             </div>

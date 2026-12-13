@@ -57,6 +57,12 @@ class PaymentFakeDatabase {
   async exec(state, sql, values) {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     const result = (rows = []) => ({ rows: rows.map((row) => ({ ...row })), rowCount: rows.length });
+    if (q.startsWith('select p.features_json,s.status from business_subscriptions')) {
+      return result([{
+        status: 'active',
+        features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings', 'staff', 'suppliers', 'purchases', 'stock_transfers', 'expenses', 'refunds', 'advanced_reports', 'api_keys', 'offline_sync', 'integrations'],
+      }]);
+    }
     const paymentById = (id) => state.payments.get(id);
     if (q === 'select * from users where id = $1') return result(values[0] === state.user.id ? [state.user] : []);
     if (q.startsWith('select branch_scope_enabled from staff_members')) return result([{ branch_scope_enabled: false }]);

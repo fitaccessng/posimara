@@ -3,6 +3,17 @@
 The backend is an Express API backed by SQLite. Integration connector settings are
 scoped to the authenticated user's business and require `settings.manage`.
 
+## Plans and entitlements
+
+The manually assigned monthly plans are Basic ($5: 1 branch, 500 active products,
+2 active seats), Pro ($10: 3 branches, 2,000 products, 10 seats), and Business
+($20: 10 branches, 10,000 products, 50 seats). New and migrated businesses use
+Basic. Recurring billing and automated payment/renewal handling are not integrated.
+Platform-admin plan assignment is available only in the SQLite app; PostgreSQL has
+no platform-admin authentication/API and exposes no tenant-side assignment path.
+Tenant endpoints enforce plan features and creation/reactivation quotas. See
+`PLATFORM_ADMIN.md` for the feature matrix and authenticated admin API.
+
 ## Product variations
 
 Product variations are business- and branch-scoped. A variation has its own product
@@ -574,14 +585,20 @@ approved. Collection is enabled only when the server config, account, public
 return origin, webhook secret, and explicit `ngn_card_collection` capability
 confirmed by a signed capability event all pass the readiness gate.
 `GET /api/payments/providers` reports that gate without exposing credentials.
-For live collection, two additional explicit default-false gates are required:
-set `BACHS_CONNECT_PLATFORM_ACTIVE=true` only after verifying the platform's
-Connect capability is active, and set `BACHS_CHECKOUT_EXPIRY_COMPATIBLE=true`
-only after Bachs contractually confirms a reliable per-checkout expiry (or a
-verified cancellation operation). The current implementation requires and uses
-the expiry path; a cancellation-only contract is not sufficient until a verified
-cancel operation is implemented. `BACHS_ENV=live` and live credentials alone
-never enable collection.
+Plan checkout is charged to the POS.IMARA platform account: the backend uses its
+platform API key and intentionally omits `X-Account-Id`. It does not depend on a
+tenant's connected account or collection capability. The subscription page checks
+`GET /api/business/subscription/checkout-readiness` before enabling payment;
+readiness requires valid Bachs credentials, a webhook secret, and `PUBLIC_APP_URL`.
+Live plan checkout additionally requires
+`BACHS_CHECKOUT_EXPIRY_COMPATIBLE=true` after Bachs confirms reliable per-checkout
+expiry. `BACHS_CONNECT_PLATFORM_ACTIVE` is a separate gate for tenant Connect
+collection, not platform plan purchases. Do not enable gates just to suppress a
+503 response. The current plan purchase is a one-time platform charge that
+activates the chosen entitlement only after a signed, amount-matched webhook. It
+does not create an automatically renewing Bachs subscription; recurring billing
+requires recurring catalog products and renewal/cancellation handling, which are
+not implemented.
 
 For an eligible pending QR order, `POST /api/qr-payments/create` creates the
 provider-hosted session using `POST /v1/checkout-sessions`, `X-Account-Id:

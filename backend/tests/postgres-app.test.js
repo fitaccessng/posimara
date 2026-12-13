@@ -33,6 +33,9 @@ class FakeApplicationDatabase {
 
   async execute(state, sql, values) {
     const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (normalized.startsWith('select p.features_json,s.status from business_subscriptions')) {
+      return { rows: [{ status: 'active', features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }], rowCount: 1 };
+    }
     if (normalized.startsWith('select id from users where lower(email)')) {
       const email = String(values[0]).toLowerCase();
       const user = [...state.users.values()].find((row) => row.email.toLowerCase() === email);
@@ -55,6 +58,17 @@ class FakeApplicationDatabase {
       const business = state.businesses.get(values[0]);
       return { rows: business ? [{ ...business }] : [], rowCount: business ? 1 : 0 };
     }
+    if (normalized.startsWith('select s.business_id as "businessid",s.plan_id as "planid"')) {
+      return {
+        rows: [{
+          businessId: values[0], planId: 'basic', status: 'active',
+          planName: 'Basic', price: 5, currency: 'USD', billing_interval: 'month',
+          limits: { branches: 1, products: 500, seats: 2 },
+          features: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
+        }],
+        rowCount: 1,
+      };
+    }
     if (normalized.startsWith('insert into businesses')) {
       const [id, name, email] = values;
       state.businesses.set(id, {
@@ -62,6 +76,9 @@ class FakeApplicationDatabase {
         logo_data_url: null, created_at: '2026-01-01T00:00:00.000Z',
         updated_at: '2026-01-01T00:00:00.000Z',
       });
+      return { rows: [], rowCount: 1 };
+    }
+    if (normalized.startsWith('insert into business_subscriptions')) {
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into branches')) {
@@ -193,6 +210,17 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     });
     assert.equal(login.response.status, 200);
     const authorization = { Authorization: `Bearer ${login.body.token}` };
+    const subscription = await jsonRequest(baseUrl, '/api/business/subscription', { headers: authorization });
+    assert.equal(subscription.response.status, 200);
+    assert.equal(subscription.body.planId, 'basic');
+    const offlineSync = await jsonRequest(baseUrl, '/api/offline/sync', {
+      method: 'POST',
+      headers: authorization,
+      body: JSON.stringify({}),
+    });
+    assert.equal(offlineSync.response.status, 403);
+    assert.equal(offlineSync.body.code, 'FEATURE_DISABLED');
+    assert.equal(offlineSync.body.feature, 'offline_sync');
 
     const bachsStatus = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
     assert.equal(bachsStatus.response.status, 200);

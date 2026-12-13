@@ -6,9 +6,10 @@ const { createCipheriv, createDecipheriv, randomBytes } = require('node:crypto')
 const Database = require('better-sqlite3');
 const { encryptAccountNumber, decryptAccountNumber } = require('../postgres-payment-routes');
 const {
-  CONFIRMATION, TABLES, analyzeSource, assertCompleteSource, migrationCoverage,
+  CONFIRMATION, TABLES, analyzeSource, assertCompleteSource, assertTargetEmpty, migrationCoverage,
   runSqlitePostgresMigration, formatCliError, MigrationUserError, safeIdentifier, main,
 } = require('../migrate-sqlite-to-postgres');
+const { PLAN_CATALOG } = require('../plan-catalog');
 
 const OLD_KEY = '11'.repeat(32);
 const NEW_KEY = '22'.repeat(32);
@@ -101,6 +102,8 @@ function syntheticValue(mapping, column) {
   if (column === 'fulfilment_status') return 'completed';
   if (column === 'source') return 'pos';
   if (column === 'role') return 'Owner';
+  if (column === 'plan_id') return 'basic';
+  if (column === 'assignment_source') return 'manual';
   if (column === 'email' || column.endsWith('_email')) return `${mapping.source}@example.test`;
   if (column === 'password_hash') return 'synthetic-password-hash';
   if (column === 'token_hash' || column.endsWith('_hash')) return 'synthetic-hash';
@@ -218,7 +221,7 @@ class SyntheticPostgres {
   }
 }
 
-test('one-time import covers all 42 application tables and re-encrypts credentials', async () => {
+test('one-time import covers all 43 application tables and re-encrypts credentials', async () => {
   const source = sourceFixture();
   const database = new SyntheticPostgres();
   try {
@@ -226,9 +229,9 @@ test('one-time import covers all 42 application tables and re-encrypts credentia
       source, database, confirmation: CONFIRMATION, env: ENV,
     });
     assert.equal(result.ok, true);
-    assert.equal(result.rowsCopied, 42);
+    assert.equal(result.rowsCopied, 43);
     assert.equal(result.partial, false);
-    assert.equal(result.coverage.migrated.length, 42);
+    assert.equal(result.coverage.migrated.length, 43);
     assert.deepEqual(result.coverage.missingTables, []);
     assert.deepEqual(result.coverage.remainingSourceTables, []);
     assert.deepEqual(result.coverage.missingColumns, []);
@@ -237,6 +240,7 @@ test('one-time import covers all 42 application tables and re-encrypts credentia
     assert.equal(database.state.tables.get('products')[0].variation_value, 'synthetic-products-variation_value');
     assert.equal(database.state.tables.get('orders')[0].external_order_id, 'synthetic-orders-external_order_id');
     assert.equal(database.state.tables.get('receipts')[0].share_token_hash, 'synthetic-hash');
+    assert.equal(database.state.tables.get('business_subscriptions')[0].plan_id, 'basic');
 
     const settings = database.state.tables.get('business_settings');
     assert.equal(settings.length, 2);
@@ -340,6 +344,46 @@ test('SQLite foreign-key violations and target write failures abort without comm
     }), /synthetic target insert failure/);
     assert.equal(failingTarget.state.tables.get('businesses').length, 0);
   } finally { source.close(); }
+});
+
+test('SQLite-to-PostgreSQL import accepts legacy sources without plans and only allows the canonical seeded target catalog', async () => {
+  const legacySource = sourceFixture({ omitTable: 'business_subscriptions' });
+  try {
+    legacySource.exec('CREATE TABLE plan_catalog (id TEXT PRIMARY KEY)');
+    const plan = analyzeSource(legacySource, ENV);
+    assertCompleteSource(plan);
+    assert.deepEqual(plan.missingTables, []);
+    assert.deepEqual(plan.unsupportedTables, []);
+  } finally { legacySource.close(); }
+
+  const targetCatalog = [...PLAN_CATALOG].sort((a, b) => a.id.localeCompare(b.id)).map((plan) => ({
+    id: plan.id,
+    name: plan.name,
+    price: plan.price,
+    currency: plan.currency,
+    billing_interval: plan.interval,
+    limits_json: plan.limits,
+    features_json: plan.features,
+  }));
+  const query = async (sql) => {
+    if (/SELECT COUNT\(\*\)::bigint AS count FROM "public"\."plan_catalog"/i.test(sql)) {
+      return { rows: [{ count: targetCatalog.length }] };
+    }
+    if (/FROM public\.plan_catalog/i.test(sql)) return { rows: targetCatalog };
+    throw new Error('Unexpected catalog validation query');
+  };
+  await assertTargetEmpty({ query }, [{ table_schema: 'public', table_name: 'plan_catalog' }]);
+  await assert.rejects(assertTargetEmpty({
+    query: async (sql) => {
+      if (/SELECT COUNT\(\*\)::bigint AS count FROM "public"\."plan_catalog"/i.test(sql)) {
+        return { rows: [{ count: targetCatalog.length }] };
+      }
+      if (/FROM public\.plan_catalog/i.test(sql)) {
+        return { rows: targetCatalog.map((row) => row.id === 'basic' ? { ...row, price: 999 } : row) };
+      }
+      throw new Error('Unexpected catalog validation query');
+    },
+  }, [{ table_schema: 'public', table_name: 'plan_catalog' }]), /target is not empty/);
 });
 
 test('coverage plan metadata is values-free and lists source-to-target column mappings', () => {

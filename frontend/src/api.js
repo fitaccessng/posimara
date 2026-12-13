@@ -2,6 +2,26 @@ const TOKEN_KEY = 'posimara-token';
 const USER_KEY = 'posimara-user';
 const SESSION_EXPIRED_EVENT = 'posimara:session-expired';
 
+const API_BLOCKER_MESSAGES = {
+  BACHS_CREDENTIALS_NOT_CONFIGURED: 'The server needs valid Bachs credentials.',
+  BACHS_WEBHOOK_SECRET_NOT_CONFIGURED: 'The server needs the Bachs webhook signing secret.',
+  CONNECTED_ACCOUNT_NOT_READY: 'Finish Bachs account provisioning and onboarding in Payment settings.',
+  NGN_CARD_COLLECTION_NOT_CONFIRMED: 'Bachs must confirm active NGN card collection for this account.',
+  PUBLIC_APP_URL_NOT_CONFIGURED: 'The administrator must set PUBLIC_APP_URL to the app public address and restart the server.',
+  BACHS_CONNECT_PLATFORM_NOT_CONFIRMED: 'The administrator must confirm Bachs Connect is active before enabling live checkout.',
+  BACHS_CHECKOUT_EXPIRY_NOT_CONFIRMED: 'The administrator must verify Bachs checkout expiry compatibility before enabling live checkout.',
+  BACHS_LIVE_ENVIRONMENT_REQUIRED_FOR_PRODUCTION: 'Production checkout requires Bachs live mode.',
+  BACHS_LIVE_MODE_REQUIRED: 'Live Bachs credentials are required for production checkout.',
+  BACHS_SANDBOX_ONLY_OUTSIDE_PRODUCTION: 'Use Bachs sandbox credentials outside production.',
+};
+
+export function describeApiBlockers(blockers) {
+  if (!Array.isArray(blockers) || blockers.length === 0) return '';
+  return [...new Set(blockers)]
+    .map((blocker) => API_BLOCKER_MESSAGES[blocker] || `Resolve the ${String(blocker).replaceAll('_', ' ').toLowerCase()} setup requirement.`)
+    .join(' ');
+}
+
 export function getSessionToken() {
   return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY);
 }
@@ -47,7 +67,12 @@ export async function apiRequest(path, options = {}) {
     window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   }
   if (!response.ok) {
-    const error = new Error(payload?.message || `Request failed (${response.status})`);
+    const setupDetails = describeApiBlockers(payload?.blockers);
+    const defaultMessage = payload?.code === 'BACHS_NOT_CONFIGURED'
+      ? 'Bachs checkout is not configured. Contact the system administrator.'
+      : `Request failed (${response.status})`;
+    const message = payload?.message || defaultMessage;
+    const error = new Error(setupDetails ? `${message} ${setupDetails}` : message);
     error.status = response.status;
     error.code = payload?.code;
     error.payload = payload;

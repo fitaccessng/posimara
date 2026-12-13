@@ -2,9 +2,18 @@ import "../core-pages.css";
 import "../dashboard-redesign.css";
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, ChartNoAxesCombined, CircleAlert, CircleDollarSign, Plus, ShoppingBag, ShoppingCart, ShieldCheck, Store, Users } from 'lucide-react';
+import { ArrowRight, Boxes, ChartNoAxesCombined, CircleAlert, CircleDollarSign, ClipboardList, PackagePlus, Plus, ShoppingBag, ShoppingCart, ShieldCheck, Store, UserRoundPlus, Users } from 'lucide-react';
 import { money, readableAction, formatActivityDate, SalesOverview, request } from "../CoreBusinessShared.jsx";
 import GlareHover from '../../components/GlareHover.jsx';
+
+const quickActions = [
+  { label: 'New sale', to: '/pos', icon: ShoppingCart },
+  { label: 'Add product', to: '/products/new', icon: PackagePlus },
+  { label: 'Add customer', to: '/customers/new', icon: UserRoundPlus },
+  { label: 'View orders', to: '/orders', icon: ClipboardList },
+  { label: 'Adjust stock', to: '/inventory/adjustment', icon: Boxes },
+  { label: 'View reports', to: '/reports', icon: ChartNoAxesCombined },
+];
 
 export function BusinessDashboardPage() {
   const [dashboard, setDashboard] = useState(null);
@@ -78,6 +87,20 @@ export function BusinessDashboardPage() {
             <span className="dashboard-metric-icon"><CircleAlert size={17} strokeWidth={1.8} /></span>
             <small>LOW STOCK</small><strong>{dashboard.lowStock}</strong><span>Products at or below minimum</span>
           </article>
+        </section>
+        <section className="dashboard-quick-actions" aria-labelledby="dashboard-quick-actions-title">
+          <div className="dashboard-quick-heading">
+            <div><p className="solo-kicker">Shortcuts</p><h2 id="dashboard-quick-actions-title">Quick actions</h2></div>
+          </div>
+          <div className="dashboard-quick-grid">
+            {quickActions.map(({ label, to, icon: Icon }) => (
+              <Link className="dashboard-quick-action" key={to} to={to}>
+                <span className="dashboard-quick-icon"><Icon size={17} strokeWidth={1.8} /></span>
+                <strong>{label}</strong>
+                <ArrowRight className="dashboard-quick-arrow" size={14} />
+              </Link>
+            ))}
+          </div>
         </section>
         <section className="solo-sheet dashboard-business-panel">
           <div className="feed-heading">

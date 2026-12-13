@@ -70,7 +70,10 @@ test('PostgreSQL server verifies connectivity and applies the application migrat
     assert.ok(calls.some((sql) => sql.includes('CREATE INDEX business_bank_accounts_business_created_idx')));
     assert.ok(calls.some((sql) => sql.includes('ADD COLUMN IF NOT EXISTS updated_at')));
     assert.ok(calls.some((sql) => sql.includes('INSERT INTO bachs_business_accounts (business_id,status,idempotency_key)')));
-    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 9);
+    assert.ok(calls.some((sql) => sql.includes('CREATE TABLE plan_catalog')));
+    assert.ok(calls.some((sql) => sql.includes('CREATE TABLE business_subscriptions')));
+    assert.ok(calls.some((sql) => sql.includes('PIM_QUOTA:')));
+    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 10);
   } finally {
     await started.close();
   }

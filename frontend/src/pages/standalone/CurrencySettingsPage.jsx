@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../../api.js';
 import { PageStyles } from '../AnalyticsSettingsShared.jsx';
+import { currencyOptions } from '../currency-options.js';
 import '../settings-pages.css';
 
 export function CurrencySettingsPage() {
@@ -44,16 +45,18 @@ export function CurrencySettingsPage() {
       <PageStyles />
       <div className="im-wrap im-flow">
         <header className="im-head">
-          <div><div className="im-eyebrow">Account / Locale</div><h1>Currency settings</h1><p className="im-lede">Choose the ISO currency code used to format new business activity.</p></div>
+          <div><div className="im-eyebrow">Account / Locale</div><h1>Currency settings</h1><p className="im-lede">Choose the currency for your business.</p></div>
           <span className="im-tag">BUSINESS PROFILE</span>
         </header>
         <form className="im-panel" onSubmit={save}>
           <div className="im-kicker">Workspace currency</div><h2>One currency for the business</h2>
-          <p className="im-muted">Use a three-letter ISO 4217 code such as NGN, USD, GBP, or EUR. Changing currency does not convert prices or rewrite historical transactions.</p>
+          <p className="im-muted">Changing currency does not convert prices or update past sales.</p>
           {loading ? <p className="im-muted" role="status">Loading saved currency…</p> : (
-            <label style={{ maxWidth: 320 }}>Currency code
-              <input required minLength="3" maxLength="3" pattern="[A-Z]{3}" title="Enter a three-letter uppercase ISO currency code."
-                value={currency} onChange={(event) => setCurrency(event.target.value.toUpperCase())} />
+            <label style={{ maxWidth: 380 }}>Business currency
+              <select required value={currency} onChange={(event) => setCurrency(event.target.value)}>
+                {!currencyOptions.some((option) => option.code === currency) && <option value={currency}>{currency}</option>}
+                {currencyOptions.map(({ code, name }) => <option key={code} value={code}>{name} ({code})</option>)}
+              </select>
             </label>
           )}
           {error && <p className="im-status im-status-error" role="alert">{error}</p>}

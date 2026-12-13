@@ -1,5 +1,7 @@
 'use strict';
 
+const { PLAN_CATALOG } = require('./plan-catalog');
+
 const APPLICATION_MIGRATIONS = [
   {
     version: 1,
@@ -715,6 +717,99 @@ const APPLICATION_MIGRATIONS = [
         INSERT INTO bachs_business_accounts (business_id,status,idempotency_key)
         SELECT id,'pending','bachs-account-' || id FROM businesses
         ON CONFLICT DO NOTHING
+      `);
+    },
+  },
+  {
+    version: 10,
+    name: 'manual-plans-and-transactional-quotas',
+    async up(tx) {
+      await tx.query(`
+        CREATE TABLE plan_catalog (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          price INTEGER NOT NULL,
+          currency TEXT NOT NULL DEFAULT 'USD',
+          billing_interval TEXT NOT NULL DEFAULT 'month',
+          limits_json JSONB NOT NULL,
+          features_json JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE business_subscriptions (
+          business_id TEXT PRIMARY KEY REFERENCES businesses(id) ON DELETE CASCADE,
+          plan_id TEXT NOT NULL REFERENCES plan_catalog(id),
+          status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+          assignment_source TEXT NOT NULL DEFAULT 'manual',
+          assigned_by TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX business_subscriptions_plan_idx ON business_subscriptions(plan_id)
+      `);
+      for (const plan of PLAN_CATALOG) {
+        await tx.query(
+          `INSERT INTO plan_catalog (id,name,price,currency,billing_interval,limits_json,features_json)
+           VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)`,
+          [
+            plan.id, plan.name, plan.price, plan.currency, plan.interval,
+            JSON.stringify(plan.limits), JSON.stringify(plan.features),
+          ],
+        );
+      }
+      await tx.query(`
+        INSERT INTO business_subscriptions (business_id,plan_id)
+        SELECT id,'basic' FROM businesses ON CONFLICT (business_id) DO NOTHING;
+        CREATE FUNCTION enforce_business_plan_quota() RETURNS trigger AS $$
+        DECLARE
+          quota_limit INTEGER;
+          current_count BIGINT;
+          quota_kind TEXT;
+        BEGIN
+          IF current_setting('posimara.migration_mode', TRUE) = 'on' THEN
+            RETURN NEW;
+          END IF;
+          IF TG_TABLE_NAME = 'branches' THEN
+            IF TG_OP = 'INSERT' AND NEW.is_active THEN quota_kind := 'branches';
+            ELSIF TG_OP = 'UPDATE' AND NEW.is_active AND NOT OLD.is_active THEN quota_kind := 'branches';
+            ELSE RETURN NEW; END IF;
+          ELSIF TG_TABLE_NAME = 'users' THEN
+            IF TG_OP = 'INSERT' AND NEW.status = 'active' THEN quota_kind := 'seats';
+            ELSIF TG_OP = 'UPDATE' AND NEW.status = 'active' AND OLD.status <> 'active' THEN quota_kind := 'seats';
+            ELSE RETURN NEW; END IF;
+          ELSIF TG_TABLE_NAME = 'products' THEN
+            IF TG_OP = 'INSERT' AND NEW.status = 'active' THEN quota_kind := 'products';
+            ELSIF TG_OP = 'UPDATE' AND NEW.status = 'active' AND OLD.status <> 'active' THEN quota_kind := 'products';
+            ELSE RETURN NEW; END IF;
+          ELSE RETURN NEW;
+          END IF;
+          PERFORM 1 FROM businesses WHERE id=NEW.business_id FOR UPDATE;
+          SELECT (p.limits_json->>quota_kind)::INTEGER INTO quota_limit
+            FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+            WHERE s.business_id=NEW.business_id AND s.status='active';
+          IF quota_kind='branches' THEN
+            SELECT COUNT(*) INTO current_count FROM branches
+              WHERE business_id=NEW.business_id AND is_active=TRUE;
+          ELSIF quota_kind='seats' THEN
+            SELECT COUNT(*) INTO current_count FROM users
+              WHERE business_id=NEW.business_id AND status='active';
+          ELSE
+            SELECT COUNT(*) INTO current_count FROM products
+              WHERE business_id=NEW.business_id AND status='active';
+          END IF;
+          IF current_count >= COALESCE(quota_limit,
+            CASE quota_kind WHEN 'branches' THEN 1 WHEN 'seats' THEN 2 ELSE 500 END) THEN
+            RAISE EXCEPTION 'PIM_QUOTA:%', quota_kind USING ERRCODE='23514';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql;
+        CREATE TRIGGER plan_quota_branches BEFORE INSERT OR UPDATE ON branches
+          FOR EACH ROW EXECUTE FUNCTION enforce_business_plan_quota();
+        CREATE TRIGGER plan_quota_users BEFORE INSERT OR UPDATE ON users
+          FOR EACH ROW EXECUTE FUNCTION enforce_business_plan_quota();
+        CREATE TRIGGER plan_quota_products BEFORE INSERT OR UPDATE ON products
+          FOR EACH ROW EXECUTE FUNCTION enforce_business_plan_quota();
       `);
     },
   },

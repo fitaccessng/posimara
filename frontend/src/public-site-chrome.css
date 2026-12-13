@@ -1,0 +1,158 @@
+.public-site-header {
+  position: sticky;
+  z-index: 20;
+  top: 0;
+  border-bottom: 1px solid #e8ece8;
+  background: rgb(255 255 255 / 94%);
+  backdrop-filter: blur(14px);
+}
+
+.public-site-header-inner {
+  display: flex;
+  width: min(1180px, calc(100% - 64px));
+  min-height: 72px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-inline: auto;
+}
+
+.public-site-header .imara-brand { flex: 0 0 auto; }
+.public-site-header .imara-monogram { width: 35px; height: 35px; border-radius: 9px; }
+.public-site-header .imara-brand-name { font-size: 12px; letter-spacing: .12em; }
+
+.public-site-navigation {
+  display: flex;
+  align-items: center;
+  gap: clamp(16px, 2.4vw, 29px);
+}
+
+.public-site-navigation a {
+  display: inline-flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 6px;
+  color: #536057;
+  font-size: 12px;
+  font-weight: 550;
+  text-decoration: none;
+  transition: color .16s ease, background .16s ease, border-color .16s ease;
+}
+
+.public-site-navigation a:hover,
+.public-site-navigation a[aria-current="page"] { color: #14532d; }
+
+.public-site-navigation .public-site-signin { margin-left: 6px; color: #25352a; }
+
+.public-site-navigation .public-site-cta {
+  min-height: 40px;
+  padding: 0 13px;
+  border: 1px solid #176a38;
+  border-radius: 6px;
+  color: #fff;
+  background: #176a38;
+  font-weight: 650;
+}
+
+.public-site-navigation .public-site-cta:hover {
+  border-color: #104c2a;
+  color: #fff;
+  background: #104c2a;
+}
+
+.public-site-menu-toggle {
+  display: none;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  border: 1px solid #e2e8e2;
+  border-radius: 7px;
+  color: #23402d;
+  background: #fff;
+}
+
+.public-site-footer {
+  border-top: 1px solid #e5eae5;
+  color: #536057;
+  background: #fff;
+}
+
+.public-site-footer-main,
+.public-site-footer-bottom {
+  display: flex;
+  width: min(1180px, calc(100% - 64px));
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 40px;
+  margin-inline: auto;
+}
+
+.public-site-footer-main { padding-block: 42px 38px; }
+.public-site-footer-about { max-width: 280px; }
+.public-site-footer-about .imara-monogram { width: 34px; height: 34px; border-radius: 8px; }
+.public-site-footer-about .imara-brand-name { font-size: 11px; }
+.public-site-footer-about p { margin: 14px 0 0; color: #778279; font-size: 12px; line-height: 1.7; }
+
+.public-site-footer-links { display: flex; gap: clamp(44px, 9vw, 120px); }
+.public-site-footer-links > div { display: grid; align-content: start; gap: 11px; }
+.public-site-footer-links span { margin-bottom: 4px; color: #89938b; font-size: 9px; font-weight: 700; letter-spacing: .11em; }
+.public-site-footer-links a,
+.public-site-footer-bottom a { color: #536057; font-size: 11px; text-decoration: none; }
+.public-site-footer-links a:hover,
+.public-site-footer-bottom a:hover { color: #176a38; }
+
+.public-site-footer-bottom {
+  align-items: center;
+  gap: 20px;
+  padding-block: 16px;
+  border-top: 1px solid #edf0ed;
+  color: #778279;
+  font-size: 10px;
+}
+
+.public-site-footer-bottom > div { display: flex; gap: 17px; }
+.public-site-footer-bottom a { color: inherit; font-size: inherit; }
+
+@media (max-width: 820px) {
+  .public-site-header-inner {
+    width: min(100% - 36px, 680px);
+    min-height: 66px;
+  }
+
+  .public-site-menu-toggle { display: grid; }
+
+  .public-site-navigation {
+    position: absolute;
+    top: calc(100% + 1px);
+    right: 0;
+    left: 0;
+    display: none;
+    align-items: stretch;
+    gap: 2px;
+    padding: 10px max(18px, calc((100% - 680px) / 2));
+    border-bottom: 1px solid #e5eae5;
+    background: #fff;
+    box-shadow: 0 14px 24px rgb(23 43 29 / 7%);
+  }
+
+  .public-site-navigation.is-open { display: flex; flex-direction: column; }
+  .public-site-navigation a { min-height: 44px; padding-inline: 8px; }
+  .public-site-navigation .public-site-signin { margin: 0; }
+  .public-site-navigation .public-site-cta { justify-content: center; margin-top: 5px; }
+  .public-site-footer-main,
+  .public-site-footer-bottom { width: min(100% - 36px, 680px); }
+}
+
+@media (max-width: 560px) {
+  .public-site-footer-main { flex-direction: column; gap: 28px; padding-block: 32px; }
+  .public-site-footer-links { width: 100%; justify-content: space-between; gap: 24px; }
+  .public-site-footer-bottom { align-items: flex-start; flex-wrap: wrap; gap: 10px 18px; }
+  .public-site-footer-bottom > span:nth-child(2) { order: 1; width: 100%; }
+  .public-site-footer-bottom > div { margin-left: auto; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .public-site-header *,
+  .public-site-header *::before,
+  .public-site-header *::after { transition-duration: .01ms !important; }
+}

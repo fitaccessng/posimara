@@ -1,0 +1,15 @@
+export const currencyOptions = [
+  { code: 'NGN', name: 'Nigerian naira' },
+  { code: 'USD', name: 'US dollar' },
+  { code: 'ZAR', name: 'South African rand' },
+  { code: 'GHS', name: 'Ghanaian cedi' },
+  { code: 'GBP', name: 'British pound' },
+  { code: 'EUR', name: 'Euro' },
+  { code: 'CAD', name: 'Canadian dollar' },
+  { code: 'AUD', name: 'Australian dollar' },
+  { code: 'KES', name: 'Kenyan shilling' },
+  { code: 'UGX', name: 'Ugandan shilling' },
+  { code: 'TZS', name: 'Tanzanian shilling' },
+  { code: 'XOF', name: 'West African CFA franc' },
+  { code: 'XAF', name: 'Central African CFA franc' },
+];

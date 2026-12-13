@@ -52,6 +52,33 @@ test('core POS flow keeps stock and order state consistent', async () => {
     });
 
     assert.equal(registrationResult.response.status, 201, 'real registration should succeed');
+
+    const subscriptionResult = await request(server, '/api/business/subscription', {
+      headers: { Authorization: `Bearer ${registrationResult.body.token}` },
+    });
+    assert.equal(subscriptionResult.response.status, 200, 'subscription lookup should use the SQLite interval column');
+    assert.equal(subscriptionResult.body.planId, 'basic');
+    assert.equal(subscriptionResult.body.plan.interval, 'month');
+
+    const checkoutReadiness = await request(server, '/api/business/subscription/checkout-readiness', {
+      headers: { Authorization: `Bearer ${registrationResult.body.token}` },
+    });
+    assert.equal(checkoutReadiness.response.status, 200);
+    assert.equal(checkoutReadiness.body.available, false);
+    assert.ok(checkoutReadiness.body.blockers.length > 0);
+
+    const blockedCheckout = await request(server, '/api/business/subscription/checkout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${registrationResult.body.token}` },
+      body: JSON.stringify({ planId: 'business', billingCycle: 'monthly' }),
+    });
+    assert.equal(blockedCheckout.response.status, 503);
+    assert.ok(blockedCheckout.body.blockers.length > 0);
+    assert.equal(db.prepare('SELECT COUNT(*) AS count FROM subscription_purchases WHERE business_id=?')
+      .get(registrationResult.body.user.business_id).count, 0);
+
+    db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+      .run(registrationResult.body.user.business_id);
     const token = registrationResult.body.token;
     assert.ok(token, 'registration response should include a token');
 
@@ -218,6 +245,8 @@ test('test-only payment verification, refunds, and staff permissions use real or
       }),
     });
     assert.equal(ownerRegistration.response.status, 201);
+    db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+      .run(ownerRegistration.body.user.business_id);
     const ownerToken = ownerRegistration.body.token;
 
     const productResult = await request(server, '/api/products', {

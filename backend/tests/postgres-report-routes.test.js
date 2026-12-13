@@ -13,6 +13,12 @@ class SyntheticDatabase {
   async query(sql, values = []) {
     const text = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     this.calls.push({ text, values });
+    if (text.startsWith('select p.features_json,s.status from business_subscriptions')) {
+      return { rows: [{
+        status: 'active',
+        features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings', 'staff', 'suppliers', 'purchases', 'stock_transfers', 'expenses', 'refunds', 'advanced_reports', 'api_keys', 'offline_sync', 'integrations'],
+      }] };
+    }
     if (text.startsWith('select branch_scope_enabled')) {
       return { rows: [{ branch_scope_enabled: true }] };
     }

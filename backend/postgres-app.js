@@ -7,6 +7,11 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { randomUUID, createHash } = require('node:crypto');
 const { z } = require('zod');
+const {
+  requirePostgresFeature,
+  requirePostgresPermissionFeature,
+  resolvePostgresEntitlement,
+} = require('./postgres-plan-entitlements');
 const { mountPostgresPosRoutes } = require('./postgres-pos-routes');
 const { mountPostgresAccountRoutes } = require('./postgres-account-routes');
 const { mountPostgresPurchaseRoutes } = require('./postgres-purchase-routes');
@@ -155,6 +160,16 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
           ...creator
         } = user;
         req.user = sanitizeUser(creator);
+        const apiKeyEntitlement = await resolvePostgresEntitlement(
+          database, req.user.business_id, 'api_keys',
+        );
+        if (!apiKeyEntitlement.enabled) {
+          return res.status(403).json({
+            message: 'API keys require a Business plan.',
+            code: 'FEATURE_DISABLED',
+            feature: 'api_keys',
+          });
+        }
         return next();
       } catch (error) {
         return next(error);
@@ -192,9 +207,22 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
       if (!permissions.includes('*') && !permissions.includes(permission)) {
         return res.status(403).json({ message: `You do not have permission to ${permission}` });
       }
-      return next();
+      return requirePostgresPermissionFeature(database, permission)(req, res, next);
     };
   }
+
+  app.use('/api/offline/sync', authRequired, requirePostgresFeature(database, 'offline_sync'));
+  app.use(['/api/api-keys', '/api/developer-keys'], authRequired, requirePostgresFeature(database, 'api_keys'));
+  app.use('/api/integrations', authRequired, requirePostgresFeature(database, 'integrations'));
+  app.use('/api/inventory/transfers', authRequired, requirePostgresFeature(database, 'stock_transfers'));
+  app.use([
+    '/api/reports/branches', '/api/reports/branch-performance',
+    '/api/reports/profit-and-loss', '/api/reports/profit-loss',
+    '/api/reports/cashiers', '/api/reports/cashier-performance',
+    '/api/reports/analytics', '/api/reports/expenses',
+    '/api/reports/inventory', '/api/reports/payments', '/api/reports/refunds',
+    '/api/reports/products', '/api/staff/:staffId/sales',
+  ], authRequired, requirePostgresFeature(database, 'advanced_reports'));
 
   function tokenFor(user) {
     return jwt.sign({
@@ -242,6 +270,10 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
           `INSERT INTO businesses (id, name, email, phone, currency, timezone)
            VALUES ($1, $2, $3, '', 'NGN', 'Africa/Lagos')`,
           [businessId, businessName, email],
+        );
+        await tx.query(
+          `INSERT INTO business_subscriptions (business_id,plan_id) VALUES ($1,'basic')`,
+          [businessId],
         );
         await tx.query(
           `INSERT INTO branches (id, business_id, name, address)
@@ -298,6 +330,38 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
   });
 
   app.get('/api/auth/session', authRequired, (req, res) => res.json({ user: req.user }));
+
+  app.get('/api/business/subscription', authRequired, async (req, res, next) => {
+    try {
+      const result = await database.query(
+        `SELECT s.business_id AS "businessId",s.plan_id AS "planId",s.status,
+                s.updated_at AS "updatedAt",p.name AS "planName",p.price,p.currency,p.billing_interval,
+                p.limits_json AS limits,p.features_json AS features
+         FROM business_subscriptions s JOIN plan_catalog p ON p.id=s.plan_id
+         WHERE s.business_id=$1`,
+        [req.user.business_id],
+      );
+      const subscription = result.rows[0];
+      if (!subscription) return res.status(404).json({ message: 'Subscription not found.' });
+      return res.json({
+        businessId: subscription.businessId,
+        planId: subscription.planId,
+        status: subscription.status,
+        updatedAt: subscription.updatedAt,
+        plan: {
+          id: subscription.planId,
+          name: subscription.planName,
+          price: subscription.price,
+          currency: subscription.currency,
+          interval: subscription.billing_interval,
+          limits: subscription.limits,
+          features: subscription.features,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
 
   app.get('/api/business', authRequired, requirePermission('settings.manage'), async (req, res, next) => {
     try {

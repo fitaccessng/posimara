@@ -44,6 +44,9 @@ class OperationsFakeDatabase {
   async execute(state, sql, values) {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     const one = (row) => ({ rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 });
+    if (q.startsWith('select p.features_json,s.status from business_subscriptions')) {
+      return { rows: [{ status: 'active', features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings', 'staff', 'suppliers', 'purchases', 'stock_transfers', 'expenses', 'refunds', 'advanced_reports', 'api_keys', 'offline_sync', 'integrations'] }], rowCount: 1 };
+    }
     if (q === 'select * from users where id = $1') return one(values[0] === state.user.id ? state.user : null);
     if (q.startsWith('select branch_scope_enabled from staff_members')) return { rows: [{ branch_scope_enabled: false }], rowCount: 1 };
     if (q.startsWith('select branch_id from staff_branch_assignments')) return { rows: [], rowCount: 0 };

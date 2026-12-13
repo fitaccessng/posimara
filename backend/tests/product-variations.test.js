@@ -55,6 +55,42 @@ test('product variations are tenant-scoped, validated, auditable, and use indepe
     server.once('error', reject);
   });
 
+  test('active product quota includes newly created variations', async () => {
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise((resolve, reject) => {
+      server.once('listening', resolve);
+      server.once('error', reject);
+    });
+    try {
+      const owner = await register(server, 'quota');
+      const parent = await request(server, '/api/products', {
+        token: owner.token,
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Quota Parent', sellingPrice: 40, costPrice: 20, quantity: 0,
+        }),
+      });
+      assert.equal(parent.response.status, 201);
+      db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+        .run(JSON.stringify({ branches: 1, products: 1, seats: 2 }), 'basic');
+      const variation = await request(server, `/api/products/${parent.body.id}/variations`, {
+        token: owner.token,
+        method: 'POST',
+        body: JSON.stringify({
+          optionType: 'size', optionValue: 'Large', sellingPrice: 45, costPrice: 20, quantity: 0,
+        }),
+      });
+      assert.equal(variation.response.status, 403);
+      assert.equal(variation.body.code, 'PRODUCT_QUOTA_EXCEEDED');
+      assert.equal(db.prepare('SELECT COUNT(*) AS count FROM products WHERE business_id=?')
+        .get(owner.user.business_id).count, 1);
+      db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+        .run(JSON.stringify({ branches: 1, products: 500, seats: 2 }), 'basic');
+    } finally {
+      await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    }
+  });
+
   try {
     const owner = await register(server, 'owner');
     const otherOwner = await register(server, 'other');

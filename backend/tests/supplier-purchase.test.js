@@ -40,6 +40,8 @@ async function registerOwner(server, suffix) {
     }),
   });
   assert.equal(registration.response.status, 201);
+  db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+    .run(registration.body.user.business_id);
   return registration.body;
 }
 
@@ -110,6 +112,8 @@ test('supplier and purchase workflow is scoped, authorized, and receives invento
     const otherBranch = randomUUID();
     const otherUser = randomUUID();
     db.prepare('INSERT INTO businesses (id, name) VALUES (?, ?)').run(otherBusiness, 'Other Business');
+    db.prepare("INSERT INTO business_subscriptions (business_id, plan_id) VALUES (?, 'pro')")
+      .run(otherBusiness);
     db.prepare('INSERT INTO branches (id, business_id, name) VALUES (?, ?, ?)').run(otherBranch, otherBusiness, 'Other Branch');
     db.prepare(
       'INSERT INTO users (id, business_id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?, ?)'

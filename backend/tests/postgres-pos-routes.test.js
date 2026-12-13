@@ -46,6 +46,9 @@ class PosFakeDatabase {
   async execute(state, sql, values) {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     this.lastSql = q;
+    if (q.startsWith('select p.features_json,s.status from business_subscriptions')) {
+      return { rows: [{ status: 'active', features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }], rowCount: 1 };
+    }
     if (q === 'select * from users where id = $1') {
       const row = state.users.get(values[0]);
       return { rows: row ? [{ ...row }] : [], rowCount: row ? 1 : 0 };

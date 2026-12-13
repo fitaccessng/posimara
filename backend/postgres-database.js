@@ -14,6 +14,10 @@ class PostgresDatabaseError extends Error {
     if (typeof cause?.code === 'string' && /^[0-9A-Z]{5}$/.test(cause.code)) {
       this.code = cause.code;
     }
+    if (cause?.code === '23514') {
+      const quota = String(cause.message || '').match(/^PIM_QUOTA:(branches|products|seats)$/);
+      if (quota) this.quota = quota[1];
+    }
   }
 }
 

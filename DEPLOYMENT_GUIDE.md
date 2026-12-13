@@ -15,6 +15,10 @@ hosting, which does not preserve local database files.
 
 Use HTTPS and keep secrets out of source control.
 
+Set `CORS_ORIGINS` to a comma-separated list of the exact HTTPS origins used
+to open the frontend, including each custom domain and the hosting provider's
+app URL. Missing origins can cause browser asset and API requests to fail.
+
 There is no sample-data seed command or default owner account. Review and back up any pre-existing database before making manual data changes; do not wipe it as part of deployment.
 
 ## PostgreSQL support and SQLite data migration

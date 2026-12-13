@@ -1,0 +1,148 @@
+.workspace-content {
+  --workspace-paper: #f7f9f7;
+  background: var(--workspace-paper);
+}
+
+.workspace-content .imara-page,
+.workspace-content .im-page {
+  color: #1d2b22;
+  background: #f7f9f7;
+  font-family: var(--app-font, sans-serif);
+}
+
+.workspace-content .imara-page h1,
+.workspace-content .im-page h1 {
+  color: #1d2b22;
+  font-family: var(--app-font, sans-serif);
+  font-size: clamp(1.8rem, 3vw, 2.45rem);
+  font-weight: 600;
+  letter-spacing: -.045em;
+  line-height: 1.14;
+}
+
+.workspace-content .imara-page h2,
+.workspace-content .im-page h2 {
+  color: #27372c;
+  font-family: var(--app-font, sans-serif);
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+
+.workspace-content .imara-page .paper,
+.workspace-content .imara-page .inventory-table-panel,
+.workspace-content .im-page .im-card,
+.workspace-content .im-page .im-panel {
+  border-color: #e3e9e3;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 6px rgb(27 49 32 / 3%);
+}
+
+.workspace-content .imara-page .stat,
+.workspace-content .imara-page .inventory-stat {
+  border-color: #e3e9e3;
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+.workspace-content .imara-page .btn,
+.workspace-content .im-page .im-button {
+  min-height: 40px;
+  border-radius: 6px;
+  font-family: var(--app-font, sans-serif);
+  font-size: 11px;
+  font-weight: 650;
+  transition: color .16s ease, background .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+
+.workspace-content .imara-page .btn:hover,
+.workspace-content .im-page .im-button:hover:not(:disabled) {
+  transform: none;
+  box-shadow: 0 3px 8px rgb(23 60 35 / 10%);
+}
+
+.workspace-content .imara-page :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea),
+.workspace-content .im-page :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  min-height: 40px;
+  border-color: #dce5dc;
+  border-radius: 6px;
+  color: #26372c;
+  background: #fff;
+  font-family: var(--app-font, sans-serif);
+  font-size: 12px;
+}
+
+.workspace-content .imara-page :where(input, select, textarea):focus-visible,
+.workspace-content .im-page :where(input, select, textarea):focus-visible {
+  border-color: #3b8050;
+  outline: 3px solid rgb(59 128 80 / 14%);
+  outline-offset: 0;
+}
+
+.workspace-content .imara-page table th,
+.workspace-content .im-page .im-table th {
+  color: #68766d;
+  background: #f7f9f7;
+  font-family: var(--app-font, sans-serif);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .07em;
+}
+
+.workspace-content .imara-page table td,
+.workspace-content .im-page .im-table td {
+  color: #445148;
+  font-family: var(--app-font, sans-serif);
+  font-size: 11px;
+}
+
+.workspace-content .imara-page tbody tr:hover,
+.workspace-content .im-page .im-table tbody tr:hover {
+  background: #f8faf8;
+}
+
+.workspace-content .inventory-page .inventory-stat,
+.workspace-content .inventory-page .inventory-table-panel,
+.workspace-content .inventory-page .inventory-health {
+  border-radius: 8px;
+}
+
+.workspace-content .inventory-page .inventory-health { box-shadow: none; }
+.workspace-content .inventory-page .inventory-stat-icon { border-radius: 7px; }
+.workspace-content .inventory-page .inventory-search { border-radius: 6px; }
+.workspace-content .inventory-page .inventory-filter { min-height: 36px; border-radius: 5px; }
+
+.workspace-content .pos-solo { background: #f7f9f7; }
+.workspace-content .pos-head { min-height: 56px; }
+.workspace-content .catalog-tile,
+.workspace-content .basket-sheet { border-radius: 8px; }
+.workspace-content .catalog-tile { min-height: 160px; }
+.workspace-content .catalog-tile:focus-visible,
+.workspace-content .basket-stepper button:focus-visible,
+.workspace-content .pos-mobile-checkout:focus-visible {
+  outline: 3px solid rgb(59 128 80 / 28%);
+  outline-offset: 2px;
+}
+
+@media (max-width: 720px) {
+  .workspace-content .imara-page,
+  .workspace-content .im-page { padding: 18px 14px 28px; }
+
+  .workspace-content .imara-page .mast,
+  .workspace-content .im-page .im-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .workspace-content .imara-page .mast-meta,
+  .workspace-content .im-page .im-head-aside { text-align: left; }
+  .workspace-content .imara-page .pad { padding: 15px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-content .imara-page *,
+  .workspace-content .im-page *,
+  .workspace-content .imara-page *::before,
+  .workspace-content .im-page *::before { transition-duration: .01ms !important; }
+}

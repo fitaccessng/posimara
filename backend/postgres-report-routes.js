@@ -1,6 +1,7 @@
 'use strict';
 
 const { z } = require('zod');
+const { requirePostgresFeature } = require('./postgres-plan-entitlements');
 
 const PAID = "'paid','partially_refunded','refunded'";
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -578,10 +579,10 @@ function mountPostgresReportRoutes(app, { database, authRequired, requirePermiss
     } catch (error) { return errorResponse(res, error); }
   });
 
-  app.get('/api/staff/roles', authRequired, requirePermission('staff.view'), (req, res) => {
+  app.get('/api/staff/roles', authRequired, requirePermission('staff.view'), requirePostgresFeature(database, 'staff'), (req, res) => {
     return res.json(ROLES.map((name) => ({ name, permissions: ROLE_PERMISSIONS[name] || [] })));
   });
-  app.get('/api/staff/activity', authRequired, requirePermission('staff.view'), async (req, res) => {
+  app.get('/api/staff/activity', authRequired, requirePermission('staff.view'), requirePostgresFeature(database, 'staff'), async (req, res) => {
     const parsed = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(100),
       before: z.string().max(100).optional(),

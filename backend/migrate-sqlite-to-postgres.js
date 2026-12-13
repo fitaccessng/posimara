@@ -7,6 +7,7 @@ const Database = require('better-sqlite3');
 const { createPostgresDatabase } = require('./postgres-database');
 const { runPostgresMigrations } = require('./postgres-migrations');
 const { APPLICATION_MIGRATIONS } = require('./postgres-application-migrations');
+const { PLAN_CATALOG } = require('./plan-catalog');
 const {
   createCipheriv, createDecipheriv, randomBytes,
 } = require('node:crypto');
@@ -47,6 +48,14 @@ const table = (source, columns, routes, target = source) => {
 
 const TABLES = [
   table('businesses', 'id name email phone currency timezone created_at updated_at address logo_data_url', ['business.profile', 'auth.register']),
+  {
+    source: 'business_subscriptions',
+    target: 'business_subscriptions',
+    sourceColumns: ['business_id', 'plan_id', 'status', 'assignment_source', 'assigned_by', 'created_at', 'updated_at'],
+    columns: ['business_id', 'plan_id', 'status', 'assignment_source', 'assigned_by', 'created_at', 'updated_at'],
+    routes: ['manual plan assignments'],
+    optional: true,
+  },
   table('users', 'id business_id name email password_hash role status created_at updated_at auth_version', ['auth', 'staff']),
   table('branches', 'id business_id name address is_active created_at updated_at phone email contact_name', ['branches', 'checkout']),
   table('categories', 'id business_id name created_at updated_at', ['categories']),
@@ -181,6 +190,7 @@ function encryptJson(value, key) {
 
 const TIMESTAMP_COLUMNS = {
   businesses: ['created_at', 'updated_at'],
+  business_subscriptions: ['created_at', 'updated_at'],
   users: ['created_at', 'updated_at'],
   branches: ['created_at', 'updated_at'],
   categories: ['created_at', 'updated_at'],
@@ -345,7 +355,9 @@ function analyzeSource(source, env = process.env) {
   if (present.has('businesses') && !rowsByTable.get('businesses')) {
     throw migrationError('SOURCE_VALIDATION', 'The SQLite source contains no business rows.');
   }
-  const mappedNames = new Set(TABLES.map((mapping) => mapping.source));
+  // The target migration seeds this static catalog from the canonical code
+  // definition. It is intentionally not copied from SQLite.
+  const mappedNames = new Set([...TABLES.map((mapping) => mapping.source), 'plan_catalog']);
   const columnsByTable = new Map();
   const missingColumns = [];
   const extraColumns = [];
@@ -361,7 +373,10 @@ function analyzeSource(source, env = process.env) {
       if (!expected.has(column)) extraColumns.push({ table: mapping.source, column });
     }
   }
-  const missingTables = TABLES.map((mapping) => mapping.source).filter((name) => !present.has(name));
+  const missingTables = TABLES
+    .filter((mapping) => !mapping.optional)
+    .map((mapping) => mapping.source)
+    .filter((name) => !present.has(name));
   const unsupportedTables = names
     .filter((name) => !mappedNames.has(name))
     .map((table) => ({ table, rows: rowsByTable.get(table) }));
@@ -532,7 +547,33 @@ async function assertTargetEmpty(tx, tables) {
   const occupied = [];
   for (const { table_schema: schema, table_name: table } of tables) {
     const count = await targetTableCount(tx, schema, table);
-    if (count && !(schema === 'public' && table === 'schema_migrations')) occupied.push({ table, rows: count });
+    if (!count || (schema === 'public' && table === 'schema_migrations')) continue;
+    if (schema === 'public' && table === 'plan_catalog' && count === PLAN_CATALOG.length) {
+      const result = await tx.query(
+        `SELECT id,name,price,currency,billing_interval,limits_json,features_json
+         FROM public.plan_catalog ORDER BY id`,
+      );
+      const actual = result.rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        price: Number(row.price),
+        currency: row.currency,
+        interval: row.billing_interval,
+        limits: typeof row.limits_json === 'string' ? JSON.parse(row.limits_json) : row.limits_json,
+        features: typeof row.features_json === 'string' ? JSON.parse(row.features_json) : row.features_json,
+      }));
+      const expected = [...PLAN_CATALOG].sort((a, b) => a.id.localeCompare(b.id)).map((plan) => ({
+        id: plan.id,
+        name: plan.name,
+        price: plan.price,
+        currency: plan.currency,
+        interval: plan.interval,
+        limits: plan.limits,
+        features: plan.features,
+      }));
+      if (JSON.stringify(actual) === JSON.stringify(expected)) continue;
+    }
+    occupied.push({ table, rows: count });
   }
   if (occupied.length) {
     throw migrationError(
@@ -575,6 +616,10 @@ async function runSqlitePostgresMigration({
     const copiedRows = await database.transaction(async (tx) => {
       await tx.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE');
       await tx.query('SELECT pg_advisory_xact_lock($1)', [TARGET_ADVISORY_LOCK_ID]);
+      // Migration snapshots can legitimately contain more resources than the
+      // tenant's current plan allows. Enforce quotas for normal writes, not for
+      // importing the pre-existing source snapshot.
+      await tx.query("SET LOCAL posimara.migration_mode = 'on'");
       const tables = await listTargetTables(tx);
       if (tables.length) {
         const locks = tables.map(({ table_schema: schema, table_name: table }) => quoteQualified(schema, table)).join(',');
@@ -734,6 +779,7 @@ module.exports = {
   TABLES,
   analyzeSource,
   assertCompleteSource,
+  assertTargetEmpty,
   migrationCoverage,
   runSqlitePostgresMigration,
   parseArguments,

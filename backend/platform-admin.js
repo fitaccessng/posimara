@@ -6,6 +6,9 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { createHmac, randomUUID } = require('node:crypto');
 const { z } = require('zod');
+const {
+  PLAN_CATALOG, PERMISSION_FEATURES, permissionFeature,
+} = require('./plan-catalog');
 
 const FEATURE_CATALOG = [
   ['orders', 'Orders', 'Order creation and management'],
@@ -21,22 +24,12 @@ const FEATURE_CATALOG = [
   ['suppliers', 'Suppliers', 'Supplier management'],
   ['purchases', 'Purchases', 'Purchase orders and receiving'],
   ['settings', 'Settings', 'Business settings'],
+  ['stock_transfers', 'Stock transfers', 'Inter-branch stock transfers'],
+  ['advanced_reports', 'Advanced reports', 'Detailed and operational reports'],
+  ['api_keys', 'API keys', 'Programmatic API access'],
+  ['offline_sync', 'Offline sync', 'Offline cash-sale synchronization'],
+  ['integrations', 'Integrations', 'Third-party integrations'],
 ];
-
-const PERMISSION_FEATURES = {
-  'orders.create': 'orders', 'orders.view': 'orders', 'orders.manage': 'orders',
-  'products.view': 'products', 'products.manage': 'products',
-  'inventory.manage': 'inventory', 'inventory.view': 'inventory', 'inventory.adjust': 'inventory',
-  'customers.view': 'customers', 'customers.manage': 'customers',
-  'payments.view': 'payments', 'payments.create': 'payments', 'payments.verify': 'payments',
-  'payments.confirm_manual': 'payments', 'refunds.manage': 'refunds',
-  'reports.view': 'reports', 'branches.view': 'branches', 'branches.manage': 'branches',
-  'staff.view': 'staff', 'staff.manage': 'staff',
-  'expenses.view': 'expenses', 'expenses.manage': 'expenses',
-  'suppliers.view': 'suppliers', 'suppliers.manage': 'suppliers',
-  'purchases.view': 'purchases', 'purchases.create': 'purchases', 'purchases.receive': 'purchases',
-  'settings.manage': 'settings',
-};
 
 function ensurePlatformSchema(db) {
   db.exec(`
@@ -113,7 +106,20 @@ function effectiveFeature(db, { feature, businessId, userId, branchId }) {
      ORDER BY CASE scope_type WHEN 'branch' THEN 0 WHEN 'user' THEN 1 ELSE 2 END LIMIT 1`
   ).get(feature, ...values);
   if (!override) {
-    return { enabled: Boolean(featureRow.default_enabled), limits: {} };
+    const subscription = businessId && db.prepare(
+      `SELECT p.features_json,s.status FROM business_subscriptions s
+       JOIN plan_catalog p ON p.id=s.plan_id
+       WHERE s.business_id=?`
+    ).get(businessId);
+    if (subscription) {
+      if (subscription.status !== 'active') return { enabled: false, limits: {}, source: 'subscription' };
+      let planFeatures = [];
+      try { planFeatures = JSON.parse(subscription.features_json || '[]'); } catch { /* use catalog fallback */ }
+      if (Array.isArray(planFeatures)) {
+        return { enabled: planFeatures.includes(feature), limits: {}, source: 'plan' };
+      }
+    }
+    return { enabled: PLAN_CATALOG[0].features.includes(feature), limits: {}, source: 'default' };
   }
   let limits = {};
   try {
@@ -128,7 +134,8 @@ function featureForPermission(permission) {
 }
 
 function enforceFeature(db, permission) {
-  const feature = featureForPermission(permission);
+  const feature = permissionFeature(permission) || featureForPermission(permission)
+    || (FEATURE_CATALOG.some(([key]) => key === permission) ? permission : null);
   if (!feature) return (_req, _res, next) => next();
   return (req, res, next) => {
     const businessId = req.user?.business_id;
@@ -142,7 +149,7 @@ function enforceFeature(db, permission) {
     const entitlement = effectiveFeature(db, { feature, businessId, userId, branchId });
     if (!entitlement.enabled) {
       return res.status(403).json({
-        message: 'This feature is not enabled for this account.',
+        message: `This feature requires a plan that includes ${feature}.`,
         code: 'FEATURE_DISABLED',
         feature,
       });
@@ -225,23 +232,87 @@ function installPlatformAdminRoutes(app, db, jwtSecret) {
   });
 
   router.get('/capabilities', (_req, res) => res.json({
-    supported: ['overview', 'businesses', 'users', 'branches', 'business_activity', 'operations_summary', 'orders', 'payments', 'refunds', 'products', 'inventory', 'feature_entitlements', 'support_tickets', 'announcements_read', 'audit', 'health'],
-    unavailable: ['plans', 'subscriptions', 'global_settings', 'global_announcement_management'],
+    supported: ['overview', 'businesses', 'users', 'branches', 'business_activity', 'operations_summary', 'orders', 'payments', 'refunds', 'products', 'inventory', 'plans', 'subscriptions', 'feature_entitlements', 'support_tickets', 'announcements_read', 'audit', 'health'],
+    unavailable: ['global_settings', 'global_announcement_management'],
     notes: {
-      subscriptions: 'No subscription or plan tables exist in this database schema.',
+      subscriptions: 'Assignments are manual. Recurring billing and payment collection are not integrated.',
+      postgres: 'Platform-admin authentication and plan-assignment APIs are SQLite-only.',
       announcements: 'Existing announcements can be listed, but are business-scoped and require a business user as creator; platform-admin publishing is not supported.',
       settings: 'Existing settings are tenant-scoped; no platform-global settings schema exists.',
     },
   }));
-  const unavailable = (capability) => (_req, res) => res.status(501).json({
-    available: false,
-    capability,
-    message: capability === 'subscriptions'
-      ? 'Subscription data is unavailable because this database has no subscription schema.'
-      : 'Plan data is unavailable because this database has no plan schema.',
+  router.get('/plans', (_req, res) => res.json({
+    items: db.prepare(
+      'SELECT id,name,price,currency,billing_interval,limits_json,features_json FROM plan_catalog ORDER BY price'
+    ).all().map((row) => ({
+      id: row.id,
+      name: row.name,
+      price: row.price,
+      currency: row.currency,
+      interval: row.billing_interval,
+      limits: JSON.parse(row.limits_json),
+      features: JSON.parse(row.features_json),
+    })),
+  }));
+  router.get('/subscriptions', (req, res) => {
+    const { page, limit, offset } = pagination(req);
+    const q = searchPattern(req);
+    const where = `WHERE b.name LIKE ? OR COALESCE(b.email,'') LIKE ? OR b.id LIKE ?`;
+    const params = [q, q, q];
+    const total = db.prepare(
+      `SELECT COUNT(*) AS count FROM business_subscriptions s
+       JOIN businesses b ON b.id=s.business_id ${where}`
+    ).get(...params).count;
+    const rows = db.prepare(
+      `SELECT s.business_id AS businessId,b.name AS businessName,s.plan_id AS planId,
+              s.status,s.assignment_source AS assignmentSource,s.assigned_by AS assignedBy,
+              s.created_at AS createdAt,s.updated_at AS updatedAt
+       FROM business_subscriptions s JOIN businesses b ON b.id=s.business_id ${where}
+       ORDER BY b.name COLLATE NOCASE,s.business_id LIMIT ? OFFSET ?`
+    ).all(...params, limit, offset);
+    return directoryResponse(res, rows, total, page, limit);
   });
-  router.get('/subscriptions', unavailable('subscriptions'));
-  router.get('/plans', unavailable('plans'));
+  const assignPlan = (req, res) => {
+    const parsed = z.object({ planId: z.string().trim().min(1).max(40) }).strict().safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ message: 'A valid planId is required.' });
+    const plan = db.prepare('SELECT id FROM plan_catalog WHERE id=?').get(parsed.data.planId);
+    if (!plan) return res.status(400).json({ code: 'INVALID_PLAN', message: 'Unknown plan ID.' });
+    const business = db.prepare('SELECT id FROM businesses WHERE id=?').get(req.params.businessId);
+    if (!business) return res.status(404).json({ message: 'Business not found.' });
+    const before = db.prepare(
+      'SELECT plan_id,status,assignment_source FROM business_subscriptions WHERE business_id=?'
+    ).get(business.id);
+    const changed = !before || before.plan_id !== plan.id
+      || before.status !== 'active' || before.assignment_source !== 'manual';
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source,assigned_by)
+        VALUES (?,?,'active','manual',?)
+        ON CONFLICT(business_id) DO UPDATE SET plan_id=excluded.plan_id,
+          status='active',assignment_source='manual',assigned_by=excluded.assigned_by,
+          updated_at=CURRENT_TIMESTAMP
+        WHERE business_subscriptions.plan_id<>excluded.plan_id
+           OR business_subscriptions.status<>'active'
+           OR business_subscriptions.assignment_source<>'manual'
+      `).run(business.id, plan.id, req.platformAdmin.id);
+      if (changed) {
+        audit(req.platformAdmin.id, 'business.plan.assigned', 'business', business.id, {
+          previousPlanId: before?.plan_id || null,
+          planId: plan.id,
+          source: 'manual',
+        });
+      }
+    })();
+    const subscription = db.prepare(
+      `SELECT business_id AS businessId,plan_id AS planId,status,
+              assignment_source AS assignmentSource,assigned_by AS assignedBy,
+              created_at AS createdAt,updated_at AS updatedAt
+       FROM business_subscriptions WHERE business_id=?`
+    ).get(business.id);
+    return res.json({ subscription, changed });
+  };
+  router.put('/subscriptions/:businessId', assignPlan);
+  router.put('/businesses/:businessId/subscription', assignPlan);
   router.get('/health', (_req, res) => {
     try {
       db.prepare('SELECT 1 AS ok').get();

@@ -240,6 +240,20 @@ test('bulk product import validates atomically, is tenant-scoped, and requires p
     assert.ok(duplicates.body.errors.every((error) => error.message.startsWith('SKU "')));
     assert.ok(duplicates.body.errors.every((error) => Object.keys(error).sort().join(',') === 'message,row'));
     assert.deepEqual(counts(businessId), beforeDuplicates);
+
+    db.prepare('UPDATE plan_catalog SET limits_json=? WHERE id=?')
+      .run(JSON.stringify({ branches: 1, products: 3, seats: 2 }), 'basic');
+    const beforeQuotaBulk = counts(businessId);
+    const overQuotaBulk = await request(server, '/api/products/bulk', {
+      token: owner.token,
+      method: 'POST',
+      body: JSON.stringify({ products: [{
+        name: 'Bulk Quota Exceeded', sellingPrice: 1, costPrice: 0, quantity: 0,
+      }] }),
+    });
+    assert.equal(overQuotaBulk.response.status, 403);
+    assert.equal(overQuotaBulk.body.code, 'PRODUCT_QUOTA_EXCEEDED');
+    assert.deepEqual(counts(businessId), beforeQuotaBulk);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }
