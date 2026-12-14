@@ -1,4 +1,4 @@
-const CACHE_NAME = 'posimara-shell-v1';
+const CACHE_NAME = 'posimara-shell-v2';
 const APP_SHELL = '/index.html';
 
 self.addEventListener('install', (event) => {
@@ -29,6 +29,8 @@ self.addEventListener('fetch', (event) => {
     }).catch(async () => (await caches.match(APP_SHELL)) || Response.error()));
     return;
   }
+
+  if (!url.pathname.startsWith('/assets/') && url.pathname !== '/favicon.svg') return;
 
   event.respondWith(caches.match(request).then((cached) => {
     if (cached) return cached;

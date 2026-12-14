@@ -30,14 +30,17 @@ test('production frontend serves SPA routes and assets without swallowing API ro
     const homepage = await fetch(baseUrl);
     assert.equal(homepage.status, 200);
     assert.match(await homepage.text(), /POS\.IMARA test shell/);
+    assert.equal(homepage.headers.get('cache-control'), 'no-cache');
 
     const spaRoute = await fetch(`${baseUrl}/register`);
     assert.equal(spaRoute.status, 200);
     assert.match(await spaRoute.text(), /POS\.IMARA test shell/);
+    assert.equal(spaRoute.headers.get('cache-control'), 'no-cache');
 
     const asset = await fetch(`${baseUrl}/assets/app.js`);
     assert.equal(asset.status, 200);
     assert.equal(await asset.text(), 'window.posimara = true;');
+    assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
 
     const health = await fetch(`${baseUrl}/api/health`);
     assert.deepEqual(await health.json(), { ok: true });
