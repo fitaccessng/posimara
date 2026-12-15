@@ -46,8 +46,8 @@ class PosFakeDatabase {
   async execute(state, sql, values) {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     this.lastSql = q;
-    if (q.startsWith('select p.features_json,s.status from business_subscriptions')) {
-      return { rows: [{ status: 'active', features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }], rowCount: 1 };
+    if (q.startsWith('select p.features_json,s.status,p.price from business_subscriptions')) {
+      return { rows: [{ status: 'active', price: 5, features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }], rowCount: 1 };
     }
     if (q === 'select * from users where id = $1') {
       const row = state.users.get(values[0]);
@@ -210,13 +210,13 @@ class PosFakeDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (q.startsWith('insert into products')) {
-      const [id, businessId, branchId, name, description, sku, barcode, category, image, price, cost,
+      const [id, businessId, branchId, name, description, sku, barcode, category, image, imagesJson, price, cost,
         quantity, minStock, openMarket, minimumPrice, maximumPrice] = values;
       if ([...state.products.values()].some((p) => p.business_id === businessId && (p.sku.toLowerCase() === sku.toLowerCase() || p.barcode === barcode))) {
         throw Object.assign(new Error('duplicate key'), { code: '23505' });
       }
       const row = {
-        id, business_id: businessId, branch_id: branchId, name, description, sku, barcode, category, image,
+        id, business_id: businessId, branch_id: branchId, name, description, sku, barcode, category, image, images_json: imagesJson,
         selling_price: price, cost_price: cost, quantity, min_stock: minStock, status: 'active',
         open_market: openMarket, minimum_price: minimumPrice, maximum_price: maximumPrice,
       };
@@ -371,14 +371,26 @@ test('PostgreSQL branch/staff/catalog/inventory/checkout/order routes persist tr
     const created = await call('/api/products', 'POST', {
       name: 'Coffee', sku: 'COF-1', barcode: '12345', category: 'Drinks',
       sellingPrice: 3.5, costPrice: 1.25, quantity: 4, minStock: 1,
+      images: ['https://images.example.test/coffee.png', 'https://images.example.test/coffee-side.png'],
     });
     assert.equal(created.response.status, 201);
     assert.equal(created.body.selling_price, 3.5);
+    assert.deepEqual(created.body.images, [
+      'https://images.example.test/coffee.png', 'https://images.example.test/coffee-side.png',
+    ]);
 
     const listed = await call('/api/products?q=cof');
     assert.equal(listed.response.status, 200);
     assert.equal(listed.body.length, 1);
     assert.equal(listed.body[0].available_quantity, 4);
+    assert.deepEqual(listed.body[0].images, created.body.images);
+
+    const updatedImages = await call(`/api/products/${created.body.id}`, 'PATCH', {
+      images: ['https://images.example.test/coffee-back.png'],
+    });
+    assert.equal(updatedImages.response.status, 200);
+    assert.equal(updatedImages.body.image, 'https://images.example.test/coffee-back.png');
+    assert.deepEqual(updatedImages.body.images, ['https://images.example.test/coffee-back.png']);
 
     const renamedCategory = await call(`/api/categories/${category.body.id}`, 'PATCH', { name: 'Beverages' });
     assert.equal(renamedCategory.response.status, 200);

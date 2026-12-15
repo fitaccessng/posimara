@@ -94,11 +94,22 @@ test('subscription checkout charges the platform and only activates from a match
     });
     assert.equal(registration.response.status, 201);
     const { token, user } = registration.body;
+    assert.deepEqual(
+      db.prepare('SELECT plan_id,status,assignment_source FROM business_subscriptions WHERE business_id=?').get(user.business_id),
+      { plan_id: 'basic', status: 'suspended', assignment_source: 'signup' },
+      'signup creates an account without activating a paid plan',
+    );
     assert.equal(
       db.prepare('SELECT account_id FROM bachs_business_accounts WHERE business_id=?').get(user.business_id).account_id,
       null,
       'a tenant connected account is not required for platform subscription billing',
     );
+    const blockedProducts = await request(server, '/api/products', { token });
+    assert.equal(blockedProducts.response.status, 403);
+    assert.equal(blockedProducts.body.code, 'SUBSCRIPTION_REQUIRED');
+    const blockedDashboard = await request(server, '/api/dashboard', { token });
+    assert.equal(blockedDashboard.response.status, 403);
+    assert.equal(blockedDashboard.body.code, 'SUBSCRIPTION_REQUIRED');
 
     const readiness = await request(server, '/api/business/subscription/checkout-readiness', { token });
     assert.equal(readiness.response.status, 200);
@@ -181,6 +192,8 @@ test('subscription checkout charges the platform and only activates from a match
       db.prepare('SELECT plan_id FROM business_subscriptions WHERE business_id=?').get(user.business_id).plan_id,
       'pro',
     );
+    const activatedProducts = await request(server, '/api/products', { token });
+    assert.equal(activatedProducts.response.status, 200);
     assert.equal(
       db.prepare('SELECT status FROM subscription_purchases WHERE id=?').get(checkout.body.purchaseId).status,
       'paid',

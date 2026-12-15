@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { request, styles, useResource, usePost } from '../CatalogOperationsShared.jsx';
 import ProductImageField from '../ProductImageField.jsx';
 
-const initialForm = { name: '', sku: '', barcode: '', category: '', sellingPrice: '', costPrice: '', quantity: '', minStock: '5', description: '', image: '', openMarket: false, minimumPrice: '', maximumPrice: '' };
+const initialForm = { name: '', sku: '', barcode: '', category: '', sellingPrice: '', costPrice: '', quantity: '', minStock: '5', description: '', image: '', images: [], openMarket: false, minimumPrice: '', maximumPrice: '' };
 
 export function AddProductPage() {
   const { refresh } = useResource('/products');
@@ -72,7 +72,7 @@ export function AddProductPage() {
             change('minStock')(event);
           }} />{preferenceError && <span className="field-note">{preferenceError}</span>}</label>
           <label className="wide">Description<textarea rows="3" value={form.description} onChange={change('description')} placeholder="A short note for your team…" /></label>
-          <ProductImageField value={form.image} onChange={(image) => setForm((current) => ({ ...current, image }))} />
+          <ProductImageField value={form.images} onChange={(images) => setForm((current) => ({ ...current, images, image: images[0] || '' }))} />
         </div>
         {error && <div className="alert error" role="alert">{error}</div>}
         {message && <div className="alert success" role="status">{message}</div>}

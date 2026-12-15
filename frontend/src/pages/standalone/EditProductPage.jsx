@@ -5,7 +5,7 @@ import ProductImageField from '../ProductImageField.jsx';
 
 const EMPTY_FORM = {
   name: '', sku: '', barcode: '', category: '', sellingPrice: '', costPrice: '',
-  minStock: '', description: '', image: '', status: 'active', openMarket: false,
+  minStock: '', description: '', image: '', images: [], status: 'active', openMarket: false,
   minimumPrice: '', maximumPrice: '',
 };
 
@@ -20,6 +20,7 @@ function productForm(product) {
     minStock: String(product.min_stock ?? product.minStock ?? 0),
     description: product.description || '',
     image: product.image || '',
+    images: Array.isArray(product.images) ? product.images : product.image ? [product.image] : [],
     status: product.status || 'active',
     openMarket: Boolean(product.open_market ?? product.openMarket),
     minimumPrice: String(product.minimum_price ?? product.minimumPrice ?? ''),
@@ -71,6 +72,7 @@ export function EditProductPage({ productId }) {
           minStock: Number(form.minStock),
           description: form.description,
           image: form.image,
+          images: form.images,
           status: form.status,
           openMarket: form.openMarket,
           minimumPrice: form.openMarket ? Number(form.minimumPrice) : 0,
@@ -116,7 +118,7 @@ export function EditProductPage({ productId }) {
                 <label>Maximum sale price<input required type="number" min="0" step=".01" value={form.maximumPrice} onChange={change('maximumPrice')} /></label>
               </>}
               <label className="wide">Description<textarea rows="3" maxLength="2000" value={form.description} onChange={change('description')} /></label>
-              <ProductImageField value={form.image} onChange={(image) => setForm((current) => ({ ...current, image }))} />
+              <ProductImageField value={form.images} onChange={(images) => setForm((current) => ({ ...current, images, image: images[0] || '' }))} />
             </div>
             {error && <div className="alert error" role="alert">{error}</div>}
             {message && <div className="alert success" role="status">{message}</div>}

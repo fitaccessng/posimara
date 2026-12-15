@@ -24,6 +24,7 @@ export function QRPaymentPage() {
   const [payment, setPayment] = useState(null);
   const [paymentStatus, setPaymentStatus] = useState('pending');
   const [error, setError] = useState('');
+  const [qrImageError, setQrImageError] = useState(false);
   const [creating, setCreating] = useState(true);
   const receiptShareAttempted = useRef('');
 
@@ -35,6 +36,7 @@ export function QRPaymentPage() {
       const session = await createPaymentSession(orderId);
       setPayment(session);
       setPaymentStatus(session.status);
+      setQrImageError(false);
     } catch (cause) {
       setError(cause.message);
     } finally {
@@ -50,6 +52,7 @@ export function QRPaymentPage() {
         if (!active) return;
         setPayment(session);
         setPaymentStatus(session.status);
+        setQrImageError(false);
       })
       .catch((cause) => {
         if (active) setError(cause.message);
@@ -159,7 +162,7 @@ export function QRPaymentPage() {
         <div className="qr-frame">
           {error && <p className="solo-alert" role="alert">{error}</p>}
           {creating && !payment ? <div className="qr-placeholder"><span>Preparing secure code…</span></div>
-            : payment?.qrCode ? <img src={payment.qrCode} alt={`Secure QR payment link ${payment.reference}`} />
+            : payment?.qrCode && !qrImageError ? <img src={payment.qrCode} alt={`Secure QR payment link ${payment.reference}`} onError={() => setQrImageError(true)} />
               : <div className="qr-placeholder"><span>QR session unavailable</span></div>}
           <strong>{payment?.reference || (creating ? 'Creating session' : 'No active session')}</strong>
           <small>{payment?.expiresAt ? `Expires ${new Date(payment.expiresAt).toLocaleTimeString()}` : 'A session expires after 15 minutes.'}</small>
@@ -173,7 +176,7 @@ export function QRPaymentPage() {
             ? 'A secure Bachs checkout is ready. The order will update only after POS.IMARA verifies payment with the provider.'
             : 'Payment collection is not available for this business yet. The order remains unpaid; complete provider setup before accepting online payment.'}
       </div>
-      {error && !payment && <button className="solo-button qr-status-button" type="button" onClick={createSession} disabled={creating}>{creating ? 'Retrying…' : 'Retry QR session'} <span>→</span></button>}
+      {(error && !payment || qrImageError) && <button className="solo-button qr-status-button" type="button" onClick={createSession} disabled={creating}>{creating ? 'Retrying…' : 'Retry QR session'} <span>→</span></button>}
       {isClosed && !isPaid && <button className="solo-button qr-status-button" type="button" onClick={createSession} disabled={creating}>{creating ? 'Generating…' : 'Generate a new QR session'} <span>→</span></button>}
       {isPaid && payment?.receiptId && <Link className="solo-button qr-status-button" to={`/receipts/${encodeURIComponent(payment.receiptId)}`}>Open receipt <span>→</span></Link>}
       {error && payment && <p className="solo-alert qr-error-note" role="alert">{error}</p>}

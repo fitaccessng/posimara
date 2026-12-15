@@ -49,6 +49,12 @@ export async function apiRequest(path, options = {}) {
     : `/api${path.startsWith('/') ? path : `/${path}`}`;
   const headers = new Headers(options.headers);
   const token = getSessionToken();
+  const method = (options.method || 'GET').toUpperCase();
+  const isMutation = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const isPaymentStatusPoll = method === 'GET' && (
+    /\/qr-payments\/[^/?]+$/.test(apiPath)
+    || /\/public\/qr-payments\/[^/?]+$/.test(apiPath)
+  );
 
   headers.set('Accept', 'application/json');
   if (token && !headers.has('Authorization')) {
@@ -58,7 +64,21 @@ export async function apiRequest(path, options = {}) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(apiPath, { ...options, headers });
+  let response;
+  try {
+    response = await fetch(apiPath, { ...options, headers });
+  } catch (cause) {
+    if (!options.suppressFeedback && (isMutation || !isPaymentStatusPoll) && cause.name !== 'AbortError') {
+      window.dispatchEvent(new CustomEvent('posimara:feedback', {
+        detail: {
+          type: 'error',
+          title: 'Unable to reach the server',
+          message: cause.message || 'Check your connection and try again.',
+        },
+      }));
+    }
+    throw cause;
+  }
   const contentType = response.headers.get('content-type') || '';
   const payload = contentType.includes('application/json') ? await response.json() : null;
 
@@ -76,7 +96,23 @@ export async function apiRequest(path, options = {}) {
     error.status = response.status;
     error.code = payload?.code;
     error.payload = payload;
+    const expectedMissingSubscription = response.status === 404 && apiPath === '/api/business/subscription';
+    if (!options.suppressFeedback && (isMutation || !isPaymentStatusPoll) && response.status !== 401 && !expectedMissingSubscription) {
+      window.dispatchEvent(new CustomEvent('posimara:feedback', {
+        detail: { type: 'error', title: 'Unable to complete that action', message: error.message },
+      }));
+    }
     throw error;
+  }
+
+  if (isMutation) {
+    window.dispatchEvent(new CustomEvent('posimara:feedback', {
+      detail: {
+        type: 'success',
+        title: 'Changes saved',
+        message: payload?.message || 'Your changes have been saved successfully.',
+      },
+    }));
   }
 
   return payload;

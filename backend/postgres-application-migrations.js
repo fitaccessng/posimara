@@ -758,8 +758,8 @@ const APPLICATION_MIGRATIONS = [
         );
       }
       await tx.query(`
-        INSERT INTO business_subscriptions (business_id,plan_id)
-        SELECT id,'basic' FROM businesses ON CONFLICT (business_id) DO NOTHING;
+        INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source)
+        SELECT id,'basic','suspended','signup' FROM businesses ON CONFLICT (business_id) DO NOTHING;
         CREATE FUNCTION enforce_business_plan_quota() RETURNS trigger AS $$
         DECLARE
           quota_limit INTEGER;
@@ -810,6 +810,59 @@ const APPLICATION_MIGRATIONS = [
           FOR EACH ROW EXECUTE FUNCTION enforce_business_plan_quota();
         CREATE TRIGGER plan_quota_products BEFORE INSERT OR UPDATE ON products
           FOR EACH ROW EXECUTE FUNCTION enforce_business_plan_quota();
+      `);
+    },
+  },
+  {
+    version: 11,
+    name: 'require-paid-plan-before-business-actions',
+    async up(tx) {
+      await tx.query(`
+        UPDATE business_subscriptions
+        SET status='suspended',assignment_source='signup',updated_at=CURRENT_TIMESTAMP
+        WHERE plan_id='basic' AND status='active'
+          AND assignment_source='manual' AND assigned_by IS NULL
+      `);
+    },
+  },
+  {
+    version: 12,
+    name: 'multiple-product-images',
+    async up(tx) {
+      await tx.query("ALTER TABLE products ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'");
+      await tx.query(`
+        UPDATE products
+        SET images_json=json_build_array(image)::text
+        WHERE image IS NOT NULL AND image<>'' AND images_json='[]'
+      `);
+    },
+  },
+  {
+    version: 13,
+    name: 'paid-plan-checkout-purchases',
+    async up(tx) {
+      await tx.query(`
+        CREATE TABLE subscription_purchases (
+          id TEXT PRIMARY KEY,
+          business_id TEXT NOT NULL REFERENCES businesses(id),
+          plan_id TEXT NOT NULL REFERENCES plan_catalog(id),
+          billing_cycle TEXT NOT NULL CHECK (billing_cycle IN ('monthly','annual')),
+          amount BIGINT NOT NULL CHECK (amount > 0),
+          currency TEXT NOT NULL DEFAULT 'USD',
+          status TEXT NOT NULL DEFAULT 'pending'
+            CHECK (status IN ('pending','paid','cancelled','expired')),
+          provider TEXT NOT NULL DEFAULT 'bachs',
+          checkout_id TEXT UNIQUE,
+          checkout_url TEXT,
+          checkout_expires_at BIGINT,
+          external_reference TEXT NOT NULL UNIQUE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX subscription_purchases_business_created_idx
+          ON subscription_purchases (business_id,created_at DESC);
+        CREATE UNIQUE INDEX subscription_purchases_one_pending_per_business_idx
+          ON subscription_purchases (business_id) WHERE status='pending';
       `);
     },
   },

@@ -185,6 +185,9 @@ test('development API cannot initiate or verify a simulated payment', () => {
           password: 'PaymentTest123!',
         });
         const token = registration.body.token;
+        db.prepare(
+          "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+        ).run(registration.body.user.business_id);
         const product = await request('/api/products', {
           name: 'Payment Test Item',
           sellingPrice: 25,

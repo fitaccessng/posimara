@@ -72,8 +72,9 @@ test('PostgreSQL server verifies connectivity and applies the application migrat
     assert.ok(calls.some((sql) => sql.includes('INSERT INTO bachs_business_accounts (business_id,status,idempotency_key)')));
     assert.ok(calls.some((sql) => sql.includes('CREATE TABLE plan_catalog')));
     assert.ok(calls.some((sql) => sql.includes('CREATE TABLE business_subscriptions')));
+    assert.ok(calls.some((sql) => sql.includes('CREATE TABLE subscription_purchases')));
     assert.ok(calls.some((sql) => sql.includes('PIM_QUOTA:')));
-    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 10);
+    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 13);
   } finally {
     await started.close();
   }

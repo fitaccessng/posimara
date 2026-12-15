@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
 const { quotaResponse } = require('./postgres-plan-entitlements');
+const { productImagesFromRow, serializeProductImages } = require('./product-validation');
 
 const cents = (value) => Math.round(Number(value) * 100);
 const money = (value) => Number((Number(value || 0) / 100).toFixed(2));
@@ -95,7 +96,7 @@ function mountPostgresCatalogRoutes(app, { database, authRequired, requirePermis
     if (!row) return null;
     const quantity = Number(row.stock_quantity || 0);
     return {
-      ...row,
+      ...serializeProductImages(row),
       parentProductId: row.parent_product_id,
       optionType: row.variation_type,
       optionValue: row.variation_value,
@@ -190,13 +191,14 @@ function mountPostgresCatalogRoutes(app, { database, authRequired, requirePermis
         const name = `${parent.name} (${item.optionValue}${item.optionValue2 ? ` / ${item.optionValue2}` : ''})`;
         await tx.query(
           `INSERT INTO products
-           (id,business_id,branch_id,name,description,sku,barcode,category,image,
+           (id,business_id,branch_id,name,description,sku,barcode,category,image,images_json,
             selling_price,cost_price,quantity,min_stock,status,parent_product_id,
             variation_type,variation_value,variation_type2,variation_value2)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',$14,$15,$16,$17,$18)`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'active',$15,$16,$17,$18,$19)`,
           [
             id, businessId, branchId, name, parent.description || '', sku, barcode,
-            parent.category || 'General', parent.image || '', cents(item.sellingPrice), cents(item.costPrice),
+            parent.category || 'General', parent.image || '', JSON.stringify(productImagesFromRow(parent)),
+            cents(item.sellingPrice), cents(item.costPrice),
             item.quantity, minStock, parent.id, item.optionType, item.optionValue,
             item.optionType2 || null, item.optionValue2 || null,
           ],

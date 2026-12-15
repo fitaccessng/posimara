@@ -34,6 +34,9 @@ async function register(server, suffix) {
     }),
   });
   assert.equal(result.response.status, 201);
+  db.prepare(
+    "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+  ).run(result.body.user.business_id);
   return result.body;
 }
 
@@ -96,6 +99,7 @@ test('bulk product import validates atomically, is tenant-scoped, and requires p
           {
             name: 'Imported Tea', sku: `BULK-${randomUUID()}`, sellingPrice: 12.34,
             costPrice: 5.67, quantity: 8, minStock: 2, image: 'https://example.test/tea.png',
+            images: ['https://example.test/tea.png', 'https://example.test/tea-side.png'],
           },
           {
             name: 'Imported Coffee', selling_price: '20.50', cost_price: '9.25',
@@ -113,6 +117,9 @@ test('bulk product import validates atomically, is tenant-scoped, and requires p
     assert.equal(tea.selling_price, 1234);
     assert.equal(tea.cost_price, 567);
     assert.equal(tea.image, 'https://example.test/tea.png');
+    assert.deepEqual(JSON.parse(tea.images_json), [
+      'https://example.test/tea.png', 'https://example.test/tea-side.png',
+    ]);
     assert.equal(coffee.selling_price, 2050);
     assert.equal(coffee.cost_price, 925);
     for (const item of [tea, coffee]) {
@@ -130,6 +137,12 @@ test('bulk product import validates atomically, is tenant-scoped, and requires p
     assert.match(tea.sku, /^BULK-/);
     assert.match(coffee.sku, /^SKU-/);
     assert.match(tea.barcode, /^BAR-/);
+    const listedTea = await request(server, `/api/products/${tea.id}`, { token: owner.token });
+    assert.equal(listedTea.response.status, 200);
+    assert.equal(listedTea.body.image, 'https://example.test/tea.png');
+    assert.deepEqual(listedTea.body.images, [
+      'https://example.test/tea.png', 'https://example.test/tea-side.png',
+    ]);
 
     const expandedDescription = '\\'.repeat(1_100_000);
     const expandedBody = JSON.stringify({

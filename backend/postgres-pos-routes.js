@@ -3,7 +3,13 @@
 const bcrypt = require('bcryptjs');
 const { randomUUID, randomBytes } = require('node:crypto');
 const { z } = require('zod');
-const { isValidProductImage } = require('./product-validation');
+const {
+  isValidProductImage,
+  isValidProductImages,
+  normalizeProductImages,
+  serializeProductImages,
+  MAX_PRODUCT_IMAGES,
+} = require('./product-validation');
 const {
   quotaResponse, resolvePostgresEntitlement,
 } = require('./postgres-plan-entitlements');
@@ -370,8 +376,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         [businessId, branchId, parsed.data.q ? `%${parsed.data.q}%` : null, parsed.data.includeInactive === 'true'],
       );
       return res.json(result.rows.map((product) => ({
-        ...product,
-        image: product.image?.startsWith('data:') ? '' : product.image,
+        ...serializeProductImages(product, { includeDataUrls: false }),
         selling_price: money(product.selling_price),
         cost_price: money(product.cost_price),
         minimum_price: money(product.minimum_price),
@@ -385,7 +390,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       const result = await database.query('SELECT * FROM products WHERE id=$1 AND business_id=$2', [req.params.productId, businessIdFor(req)]);
       if (!result.rows[0]) return res.status(404).json({ message: 'Product not found' });
       return res.json({
-        ...result.rows[0],
+        ...serializeProductImages(result.rows[0]),
         selling_price: money(result.rows[0].selling_price),
         cost_price: money(result.rows[0].cost_price),
         minimum_price: money(result.rows[0].minimum_price),
@@ -404,6 +409,9 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       name: z.string().trim().min(2).max(200), description: z.string().default(''), sku: z.string().default(''),
       barcode: z.string().default(''), category: z.string().default('General'),
       image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
+      images: z.array(
+        z.string().refine(isValidProductImage, 'Each image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.'),
+      ).max(MAX_PRODUCT_IMAGES).refine(isValidProductImages, 'Images must contain at most 5 supported images and 2.5 MB of image data.').optional(),
       sellingPrice: z.number().finite().min(0).max(1e9), costPrice: z.number().finite().min(0).max(1e9),
       quantity: z.number().int().min(0).max(1e9), minStock: z.number().int().min(0).max(1e9).default(5),
       openMarket: z.boolean().default(false),
@@ -422,15 +430,17 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       const branchId = await defaultBranch(businessId);
       if (!branchId) return res.status(409).json({ message: 'Create an active branch before adding products.' });
       const item = parsed.data;
+      item.images = normalizeProductImages(item.image, item.images);
+      item.image = item.images[0] || '';
       const id = randomUUID();
       const product = await database.transaction(async (tx) => {
         const inserted = await tx.query(
-          `INSERT INTO products (id,business_id,branch_id,name,description,sku,barcode,category,image,
+          `INSERT INTO products (id,business_id,branch_id,name,description,sku,barcode,category,image,images_json,
              selling_price,cost_price,quantity,min_stock,status,open_market,minimum_price,maximum_price)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'active',$14,$15,$16) RETURNING *`,
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'active',$15,$16,$17) RETURNING *`,
           [id, businessId, branchId, item.name, item.description, item.sku || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`,
             item.barcode || `BAR-${randomUUID().slice(0, 8).toUpperCase()}`, item.category, item.image || '',
-            cents(item.sellingPrice), cents(item.costPrice), item.quantity, item.minStock,
+            JSON.stringify(item.images), cents(item.sellingPrice), cents(item.costPrice), item.quantity, item.minStock,
             item.openMarket, cents(item.minimumPrice), cents(item.maximumPrice)],
         );
         await tx.query(
@@ -446,7 +456,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         return inserted.rows[0];
       });
       return res.status(201).json({
-        ...product,
+        ...serializeProductImages(product),
         selling_price: money(product.selling_price),
         cost_price: money(product.cost_price),
         minimum_price: money(product.minimum_price),
@@ -464,6 +474,9 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       sku: z.string().max(100).optional(), barcode: z.string().max(100).optional(),
       category: z.string().max(80).optional(),
       image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
+      images: z.array(
+        z.string().refine(isValidProductImage, 'Each image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.'),
+      ).max(MAX_PRODUCT_IMAGES).refine(isValidProductImages, 'Images must contain at most 5 supported images and 2.5 MB of image data.').optional(),
       sellingPrice: z.number().finite().min(0).optional(), costPrice: z.number().finite().min(0).optional(),
       minStock: z.number().int().min(0).optional(), openMarket: z.boolean().optional(),
       minimumPrice: z.number().finite().min(0).max(1e9).optional(),
@@ -475,13 +488,19 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
       const businessId = businessIdFor(req);
       const keys = {
         name: 'name', description: 'description', sku: 'sku', barcode: 'barcode', category: 'category',
-        image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
+        image: 'image', images_json: 'images_json',
+        sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
         openMarket: 'open_market', minimumPrice: 'minimum_price', maximumPrice: 'maximum_price', status: 'status',
       };
-      const fields = Object.entries(parsed.data);
+      const fields = Object.entries(parsed.data).filter(([key]) => key !== 'image' && key !== 'images');
       const values = fields.map(([key, value]) => (
         ['sellingPrice', 'costPrice', 'minimumPrice', 'maximumPrice'].includes(key) ? cents(value) : value
       ));
+      if (parsed.data.image !== undefined || parsed.data.images !== undefined) {
+        const images = normalizeProductImages(parsed.data.image, parsed.data.images);
+        fields.push(['image', images[0] || ''], ['images_json', JSON.stringify(images)]);
+        values.push(images[0] || '', JSON.stringify(images));
+      }
       const result = await database.transaction(async (tx) => {
         const currentResult = await tx.query(
           'SELECT * FROM products WHERE id=$1 AND business_id=$2 FOR UPDATE',
@@ -508,7 +527,7 @@ function mountPostgresPosRoutes(app, { database, authRequired, requirePermission
         return updated.rows[0];
       });
       return res.json({
-        ...result,
+        ...serializeProductImages(result),
         selling_price: money(result.selling_price),
         cost_price: money(result.cost_price),
         minimum_price: money(result.minimum_price),

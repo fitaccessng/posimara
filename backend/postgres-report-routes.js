@@ -114,7 +114,7 @@ function mountPostgresReportRoutes(app, { database, authRequired, requirePermiss
     return orders;
   }
 
-  app.get('/api/dashboard', authRequired, async (req, res) => {
+  app.get('/api/dashboard', authRequired, requirePostgresFeature(database, 'reports'), async (req, res) => {
     try {
       const businessId = businessIdFor(req);
       const scope = await branchScope(req.user.id, businessId);

@@ -11,6 +11,7 @@ import PageSkeleton from './PageSkeleton.jsx';
 import { useSession } from '../useSession.js';
 import { NotificationBell } from './NotificationInbox.jsx';
 import { syncOfflineSales } from '../offlineSales.js';
+import { apiRequest } from '../api.js';
 
 const workspaceYear = new Date().getFullYear();
 
@@ -81,6 +82,7 @@ function initials(user) {
 function BusinessWorkspace() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [offlineSyncError, setOfflineSyncError] = useState('');
+  const [business, setBusiness] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
   const { user, signOut: clearAuth } = useSession();
@@ -110,6 +112,9 @@ function BusinessWorkspace() {
 
   useEffect(() => {
     let active = true;
+    apiRequest('/api/business', { suppressFeedback: true })
+      .then((profile) => { if (active) setBusiness(profile); })
+      .catch((cause) => console.error('Business identity could not be loaded for the workspace header.', cause));
     const sync = () => {
       if (!user?.id || !navigator.onLine) return;
       syncOfflineSales(user.id).catch((cause) => {
@@ -180,14 +185,18 @@ function BusinessWorkspace() {
           <div className="workspace-topbar-actions">
             <Link to="/help" className="workspace-help"><CircleHelp size={16} /><span>Help centre</span></Link>
             <NotificationBell />
-            <Link to="/settings/profile" className="workspace-account" aria-label="Open personal profile">{initials(user)}</Link>
+            <Link to="/settings/profile" className="workspace-account" aria-label="Open personal profile" title={business?.name || 'Personal profile'}>
+              {business?.logoDataUrl
+                ? <img src={business.logoDataUrl} alt="" />
+                : initials(user)}
+            </Link>
           </div>
         </header>
         {offlineSyncError && <div role="alert" style={{ margin: '12px 20px 0', padding: '10px 14px', border: '1px solid #e6d9bb', borderRadius: 8, color: '#604d2d', background: '#fbf7ed', fontSize: '.84rem' }}>
           {offlineSyncError}
           <button type="button" aria-label="Dismiss synchronization message" onClick={() => setOfflineSyncError('')} style={{ float: 'right', border: 0, color: 'inherit', background: 'transparent', cursor: 'pointer' }}>Dismiss</button>
         </div>}
-        <div id="workspace-main" className="workspace-content" tabIndex="-1"><Outlet /></div>
+        <div id="workspace-main" className="workspace-content" tabIndex="-1"><PaidPlanBoundary userId={user?.id}><Outlet /></PaidPlanBoundary></div>
         <footer className="workspace-footer">
           <span>© {workspaceYear} POS.IMARA · Business workspace</span>
           <nav aria-label="Workspace footer">
@@ -199,6 +208,56 @@ function BusinessWorkspace() {
       </div>
     </div>
   );
+}
+
+function PaidPlanBoundary({ userId, children }) {
+  const location = useLocation();
+  const [access, setAccess] = useState({ userId: null, loading: true, active: false, error: '' });
+  const currentAccess = access.userId === userId
+    ? access
+    : { loading: true, active: false, error: '' };
+  const path = location.pathname;
+  const allowedWithoutPlan = path === '/subscription'
+    || path.startsWith('/subscription/')
+    || path === '/billing/history'
+    || path.startsWith('/billing/history/')
+    || path === '/settings/payments'
+    || path.startsWith('/settings/payments/')
+    || path === '/help'
+    || path.startsWith('/support');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    apiRequest('/api/business/subscription', { signal: controller.signal })
+      .then((subscription) => {
+        const active = subscription.status === 'active' && Number(subscription.plan?.price) > 0;
+        setAccess({ userId, loading: false, active, error: '' });
+      })
+      .catch((cause) => {
+        if (controller.signal.aborted) return;
+        if (cause.status === 404) {
+          setAccess({ userId, loading: false, active: false, error: '' });
+          return;
+        }
+        setAccess({ userId, loading: false, active: false, error: cause.message || 'Plan status could not be verified.' });
+      });
+    return () => controller.abort();
+  }, [userId]);
+
+  if (allowedWithoutPlan) return children;
+  if (currentAccess.loading) return <PageSkeleton />;
+  if (currentAccess.error) {
+    return (
+      <section className="subscription-access-message" role="alert">
+        <p className="solo-kicker">Plan status</p>
+        <h1>We could not verify your subscription.</h1>
+        <p>{currentAccess.error}</p>
+        <Link to="/subscription">Open plans and billing</Link>
+      </section>
+    );
+  }
+  if (!currentAccess.active) return <Navigate to="/subscription" replace state={{ from: location.pathname }} />;
+  return children;
 }
 
 export function SignedInBoundary() {

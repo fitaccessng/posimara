@@ -53,6 +53,9 @@ test('checkout pricing, stock, discounts, and QR capability lifecycle are backen
       }),
     });
     assert.equal(registration.response.status, 201);
+    db.prepare(
+      "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+    ).run(registration.body.user.business_id);
     const owner = registration.body.token;
 
     const configDefault = await request(server, '/api/checkout/config', { headers: auth(owner) });
@@ -266,6 +269,18 @@ test('checkout pricing, stock, discounts, and QR capability lifecycle are backen
 
     const createQr = (body = { orderId: pending.body.order.id }) => request(server, '/api/qr-payments/create', {
       method: 'POST', headers: auth(owner), body: JSON.stringify(body),
+    });
+    const qrDisabled = await request(server, '/api/settings/payment-methods', {
+      method: 'PUT', headers: auth(owner),
+      body: JSON.stringify({ cash: true, card: false, transfer: false, qr: false }),
+    });
+    assert.equal(qrDisabled.response.status, 200);
+    const disabledQrCheckout = await createQr();
+    assert.equal(disabledQrCheckout.response.status, 409);
+    assert.equal(disabledQrCheckout.body.code, 'PAYMENT_METHOD_DISABLED');
+    await request(server, '/api/settings/payment-methods', {
+      method: 'PUT', headers: auth(owner),
+      body: JSON.stringify({ cash: true, card: true, transfer: true, qr: true }),
     });
     const missingConfig = await createQr();
     assert.equal(missingConfig.response.status, 503);

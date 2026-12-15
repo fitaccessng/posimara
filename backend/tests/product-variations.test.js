@@ -35,6 +35,9 @@ async function register(server, suffix) {
     }),
   });
   assert.equal(result.response.status, 201);
+  db.prepare(
+    "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+  ).run(result.body.user.business_id);
   return result.body;
 }
 
@@ -104,6 +107,7 @@ test('product variations are tenant-scoped, validated, auditable, and use indepe
         name: 'Variation Test Shirt', sellingPrice: 40, costPrice: 20,
         quantity: 20, minStock: 2, sku: `VAR-PARENT-${randomUUID()}`,
         barcode: `VAR-PARENT-BAR-${randomUUID()}`,
+        images: ['https://images.example.test/shirt-front.png', 'https://images.example.test/shirt-back.png'],
       }),
     });
     assert.equal(productResult.response.status, 201);
@@ -131,6 +135,7 @@ test('product variations are tenant-scoped, validated, auditable, and use indepe
     assert.equal(variant.optionValue, 'Large');
     assert.equal(variant.quantity, 10);
     assert.equal(variant.selling_price, 45.5);
+    assert.deepEqual(variant.images, parent.images);
 
     const duplicate = await request(server, `/api/products/${parent.id}/variations`, {
       token: owner.token, method: 'POST',

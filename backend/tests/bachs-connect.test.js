@@ -240,6 +240,9 @@ test('Bachs Connect provisions asynchronously, creates connected-account checkou
       }),
     });
     assert.equal(registration.response.status, 201, 'signup succeeds without Bachs credentials');
+    db.prepare(
+      "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+    ).run(registration.body.user.business_id);
     const ownerToken = registration.body.token;
     const businessId = registration.body.user.business_id;
     const accountBeforeSetup = db.prepare('SELECT * FROM bachs_business_accounts WHERE business_id=?').get(businessId);

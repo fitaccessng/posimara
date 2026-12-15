@@ -65,9 +65,12 @@ export function BusinessDashboardPage() {
     <main className="solo-page dashboard-solo">
       <section className="dashboard-page-heading">
         <div className="dashboard-heading-copy"><p className="solo-kicker">Your business at a glance</p><h1>Good morning{dashboard?.businessName ? `, ${dashboard.businessName}` : ''}.</h1><p className="solo-intro">A clear view of today's trade, stock and team activity.</p></div>
-        <GlareHover className="dashboard-glare">
-          <Link className="dashboard-primary-action" to="/pos"><ShoppingCart size={16} /> New sale <ArrowRight size={15} /></Link>
-        </GlareHover>
+        <div className="dashboard-heading-actions">
+          <GlareHover className="dashboard-glare">
+            <Link className="dashboard-primary-action" to="/pos"><ShoppingCart size={16} /> New sale <ArrowRight size={15} /></Link>
+          </GlareHover>
+          <Link className="dashboard-secondary-action" to="/products/new"><PackagePlus size={16} /> Add product</Link>
+        </div>
       </section>
       {error ? <p className="solo-alert">{error}</p> : !dashboard ? <p className="solo-muted">Loading your business activity…</p> : <>
         <section className="metric-ribbon">

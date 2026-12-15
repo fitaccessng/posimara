@@ -1,0 +1,44 @@
+.product-image-field > label input[type="file"] {
+  min-height: 44px;
+  padding: 8px;
+}
+
+.product-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.product-image-preview {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 9px;
+  border: 1px solid #e3e9e3;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.product-image-preview img {
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 5px;
+  background: #f3f6f2;
+  object-fit: cover;
+}
+
+.product-image-preview figcaption {
+  color: #5e6d62;
+  font-size: .72rem;
+  font-weight: 700;
+}
+
+.product-image-preview .btn {
+  min-height: 34px;
+  padding: 6px 9px;
+  font-size: .72rem;
+}
+
+.product-image-error { color: #913b31; }

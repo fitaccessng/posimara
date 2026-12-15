@@ -45,7 +45,7 @@ test('business APIs scope records and support inventory, customer, receipt, sett
       }),
     });
     assert.equal(registration.response.status, 201);
-    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id=?")
+    db.prepare("UPDATE business_subscriptions SET plan_id='business',status='active',assignment_source='paid' WHERE business_id=?")
       .run(registration.body.user.business_id);
     const businessAuth = { Authorization: 'Bearer ' + registration.body.token };
     const initialBusiness = await request(server, '/api/business', { headers: businessAuth });
@@ -586,6 +586,9 @@ test('business APIs scope records and support inventory, customer, receipt, sett
         email: `other-${Date.now()}@posimara.test`, password: 'OtherOwner123!',
       }),
     });
+    db.prepare(
+      "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+    ).run(otherBusiness.body.user.business_id);
     const otherAuth = { Authorization: `Bearer ${otherBusiness.body.token}` };
     assert.deepEqual((await request(server, '/api/announcements', { headers: otherAuth })).body, []);
     assert.deepEqual((await request(server, '/api/support/tickets', { headers: otherAuth })).body, []);

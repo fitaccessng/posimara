@@ -346,12 +346,6 @@ function mountPostgresPaymentRoutes(app, { database, authRequired, requirePermis
     } catch (error) { return sendError(res, error); }
   };
   app.post('/api/payments/mock/webhook', mockWebhook);
-  app.post('/api/payments/bachs/webhook', (req, res) => res.status(503).json({
-    code: 'BACHS_WEBHOOK_UNAVAILABLE', message: 'Bachs payment webhooks are disabled until signature verification and provider integration are implemented.',
-  }));
-  app.post('/api/webhooks/bachs', (req, res) => res.status(503).json({
-    code: 'BACHS_WEBHOOK_UNAVAILABLE', message: 'Bachs payment webhooks are disabled until signature verification and provider integration are implemented.',
-  }));
 
   app.get('/api/payments/providers', authRequired, requirePermission('payments.view'), (req, res) => {
     const providers = [

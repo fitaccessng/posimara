@@ -9,6 +9,66 @@
   backdrop-filter: blur(4px);
 }
 
+.im-feedback-backdrop {
+  position: fixed;
+  z-index: 10001;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(17 30 22 / 56%);
+  backdrop-filter: blur(4px);
+}
+
+.im-feedback-dialog {
+  width: min(100%, 460px);
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  gap: 12px 16px;
+  padding: 27px;
+  border: 1px solid #dfe7dd;
+  border-radius: 12px;
+  background: #fffefa;
+  box-shadow: 0 24px 80px rgb(11 29 18 / 25%);
+  color: #172820;
+  animation: im-confirm-in 150ms ease-out;
+}
+
+.im-feedback-mark {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #cfe2d1;
+  border-radius: 50%;
+  background: #edf7ee;
+  color: #286542;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.im-feedback-dialog.is-error .im-feedback-mark {
+  border-color: #f1c1b9;
+  background: #fff0ed;
+  color: #913b31;
+}
+
+.im-feedback-copy h2 {
+  margin: 0;
+  font: 500 1.45rem/1.15 Georgia, serif;
+  letter-spacing: -.025em;
+}
+
+.im-feedback-copy > p:last-child {
+  margin: 10px 0 0;
+  color: #58665c;
+  font-size: .9rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.im-feedback-dialog .im-confirm-actions { grid-column: 1 / -1; }
+
 .im-confirm-dialog {
   width: min(100%, 460px);
   display: grid;
@@ -100,5 +160,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .im-confirm-dialog { animation: none; }
+  .im-confirm-dialog,
+  .im-feedback-dialog { animation: none; }
 }

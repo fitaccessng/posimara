@@ -182,6 +182,14 @@
   text-decoration: none;
 }
 
+.workspace-account img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
+}
+
 .workspace-menu-toggle,
 .workspace-scrim { display: none; }
 .workspace-content { min-width: 0; flex: 1; }
@@ -468,4 +476,83 @@
   #workspace-main :where(.im-head .im-tag, .mast-meta, .dashboard-primary-action) {
     white-space: normal;
   }
+}
+
+@media (max-width: 840px) {
+  #workspace-main :where(.solo-page, .im-page, .imara-page, .settings-page, .isp) {
+    padding-inline: clamp(14px, 4vw, 24px);
+  }
+
+  #workspace-main :where(.section-head, .page-heading, .feed-heading, .orders-toolbar, .toolbar, .form-actions, .im-form-actions) {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  #workspace-main :where(.section-head, .page-heading, .feed-heading) > :where(div, section) {
+    min-width: min(100%, 240px);
+  }
+
+  #workspace-main :where(.card-grid, .dashboard-branch-grid, .dashboard-quick-grid) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  }
+
+  #workspace-main :where(.btn, .im-button, .solo-button, .dashboard-primary-action, .dashboard-business-actions a) {
+    min-height: 44px;
+  }
+
+  #workspace-main :where(.form-grid, .im-form-grid, .im-settings-columns, .im-split, .split-grid, .two-column) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  #workspace-main :where(.form-grid .wide, .im-form-grid .wide) {
+    grid-column: 1 / -1;
+  }
+
+  #workspace-main :where(label, .field, .form-field) {
+    gap: 8px;
+  }
+
+  #workspace-main :where(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+    max-width: 100%;
+    min-height: 44px;
+  }
+
+  #workspace-main :where(button, .btn, .im-button) {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+
+@media (max-width: 560px) {
+  #workspace-main :where(.form-grid, .im-form-grid, .im-settings-columns, .im-split, .split-grid, .two-column, .detail-columns) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  #workspace-main :where(.form-grid .wide, .im-form-grid .wide) {
+    grid-column: auto;
+  }
+
+  #workspace-main :where(.form-actions, .im-form-actions) {
+    align-items: stretch;
+    flex-direction: column-reverse;
+  }
+
+  #workspace-main :where(.form-actions > *, .im-form-actions > *, .orders-toolbar > button, .toolbar > button) {
+    width: 100%;
+  }
+
+  #workspace-main :where(.card, .im-card, .im-panel, .paper, .solo-sheet) {
+    border-radius: 10px;
+  }
+
+  #workspace-main :where(p, td, th, label, .quiet, .im-muted) {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-shell *,
+  .workspace-shell *::before,
+  .workspace-shell *::after { scroll-behavior: auto !important; }
 }

@@ -1,44 +1,90 @@
 import { useState } from 'react';
+import './product-image-field.css';
+
+const MAX_IMAGES = 5;
+const MAX_FILE_SIZE = 512 * 1024;
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+function currentImages(value) {
+  if (Array.isArray(value)) return value.filter((image) => typeof image === 'string' && image);
+  return typeof value === 'string' && value ? [value] : [];
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error(`${file.name} could not be read.`));
+    };
+    reader.onerror = () => reject(new Error(`${file.name} could not be read.`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function showUploadError(message) {
+  window.dispatchEvent(new CustomEvent('posimara:feedback', {
+    detail: { type: 'error', title: 'Image upload could not be completed', message },
+  }));
+}
 
 export default function ProductImageField({ value, onChange }) {
   const [error, setError] = useState('');
+  const images = currentImages(value);
 
-  function chooseImage(event) {
-    const file = event.target.files?.[0];
+  async function chooseImages(event) {
+    const files = Array.from(event.target.files || []);
     event.target.value = '';
     setError('');
-    if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setError('Choose a PNG, JPEG, or WebP image.');
+    if (!files.length) return;
+
+    if (images.length + files.length > MAX_IMAGES) {
+      const message = `Choose up to ${MAX_IMAGES} images in total. Remove an image before adding more.`;
+      setError(message);
+      showUploadError(message);
       return;
     }
-    if (file.size > 512 * 1024) {
-      setError('Image must be 512 KB or smaller.');
+
+    const invalidFile = files.find((file) => !IMAGE_TYPES.includes(file.type) || file.size > MAX_FILE_SIZE);
+    if (invalidFile) {
+      const message = !IMAGE_TYPES.includes(invalidFile.type)
+        ? `${invalidFile.name} is not a PNG, JPEG, or WebP image.`
+        : `${invalidFile.name} is larger than 512 KB.`;
+      setError(message);
+      showUploadError(message);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') {
-        setError('The selected image could not be read.');
-        return;
-      }
-      onChange(reader.result);
-    };
-    reader.onerror = () => setError('The selected image could not be read.');
-    reader.readAsDataURL(file);
+
+    try {
+      const selectedImages = await Promise.all(files.map(readImage));
+      onChange([...images, ...selectedImages]);
+    } catch (cause) {
+      const message = cause.message || 'The selected images could not be read.';
+      setError(message);
+      showUploadError(message);
+    }
+  }
+
+  function removeImage(index) {
+    onChange(images.filter((_, imageIndex) => imageIndex !== index));
   }
 
   return (
-    <div className="wide">
-      <label>Product image
-        <input type="file" accept="image/png,image/jpeg,image/webp" onChange={chooseImage} />
+    <div className="wide product-image-field">
+      <label>Product images
+        <input type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={chooseImages} />
       </label>
-      <span className="field-note">PNG, JPEG, or WebP · maximum 512 KB</span>
-      {value && <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10 }}>
-        <img src={value} alt="Product preview" style={{ width: 76, height: 76, objectFit: 'cover', borderRadius: 6 }} />
-        <button type="button" className="btn secondary" onClick={() => onChange('')}>Remove image</button>
+      <span className="field-note">Add up to {MAX_IMAGES} PNG, JPEG, or WebP images · maximum 512 KB each. The first image is used as the catalogue cover.</span>
+      {images.length > 0 && <div className="product-image-grid">
+        {images.map((image, index) => (
+          <figure className="product-image-preview" key={`${index}-${image.slice(0, 40)}`}>
+            <img src={image} alt={`Product image ${index + 1}`} />
+            <figcaption>{index === 0 ? 'Cover image' : `Image ${index + 1}`}</figcaption>
+            <button type="button" className="btn secondary" onClick={() => removeImage(index)}>Remove</button>
+          </figure>
+        ))}
       </div>}
-      {error && <span className="field-note" role="alert">{error}</span>}
+      {error && <span className="field-note product-image-error" role="alert">{error}</span>}
     </div>
   );
 }

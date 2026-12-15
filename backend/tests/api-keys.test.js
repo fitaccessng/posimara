@@ -61,7 +61,7 @@ test('API keys reveal once, inherit live account permissions and branch scope, a
     });
     assert.equal(registration.response.status, 201);
     const businessId = registration.body.user.business_id;
-    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id=?").run(businessId);
+    db.prepare("UPDATE business_subscriptions SET plan_id='business',status='active',assignment_source='paid' WHERE business_id=?").run(businessId);
     const ownerAuth = { Authorization: `Bearer ${registration.body.token}` };
     const mainBranch = db.prepare('SELECT id FROM branches WHERE business_id = ?').get(businessId);
     const secondBranch = await request(server, '/api/branches', {
@@ -182,7 +182,7 @@ test('API keys reveal once, inherit live account permissions and branch scope, a
       }),
     });
     assert.equal(otherBusiness.response.status, 201);
-    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id=?")
+    db.prepare("UPDATE business_subscriptions SET plan_id='business',status='active',assignment_source='paid' WHERE business_id=?")
       .run(otherBusiness.body.user.business_id);
     assert.equal((await request(server, `/api/developer-keys/${managerKeyId}`, {
       method: 'DELETE',
@@ -207,7 +207,7 @@ test('API keys are invalidated when their creator is disabled or stored permissi
       }),
     });
     assert.equal(registration.response.status, 201);
-    db.prepare("UPDATE business_subscriptions SET plan_id='business' WHERE business_id=?")
+    db.prepare("UPDATE business_subscriptions SET plan_id='business',status='active',assignment_source='paid' WHERE business_id=?")
       .run(registration.body.user.business_id);
     const ownerAuth = { Authorization: `Bearer ${registration.body.token}` };
     const branch = db.prepare('SELECT id FROM branches WHERE business_id = ?').get(registration.body.user.business_id);

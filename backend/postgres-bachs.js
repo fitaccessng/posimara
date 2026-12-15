@@ -3,13 +3,19 @@
 const dns = require('node:dns/promises');
 const https = require('node:https');
 const net = require('node:net');
-const { randomUUID } = require('node:crypto');
+const {
+  createHash,
+  createHmac,
+  randomUUID,
+  timingSafeEqual,
+} = require('node:crypto');
 const { createPinnedHttpsLookup } = require('./pinned-https-lookup');
 
 const MAX_ATTEMPTS = 8;
 const RETRY_BASE_MS = 30 * 1000;
 const RETRY_MAX_MS = 6 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 8000;
+const WEBHOOK_MAX_AGE_SECONDS = 5 * 60;
 
 function isPublicAddress(address) {
   const version = net.isIP(address);
@@ -305,7 +311,7 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
     const liveReady = Boolean(configuration.configured && configuration.environment === 'live'
       && account?.account_id && merchantCapabilities.ngn_card_collection.confirmed
       && merchantCapabilities.ngn_card_collection.status === 'active'
-      && account.onboarding_status === 'complete'
+      && ['submitted', 'complete'].includes(account.onboarding_status)
       && String(env.BACHS_WEBHOOK_SECRET || '').trim()
       && String(env.PUBLIC_APP_URL || env.APP_URL || '').trim()
       && String(env.BACHS_CONNECT_PLATFORM_ACTIVE || '').toLowerCase() === 'true'
@@ -354,7 +360,9 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
     try {
       const parsed = new URL(appUrl);
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error();
-      returnUrl = `${parsed.origin}/settings/payments?bachs=complete`;
+      if (parsed.search || parsed.hash) throw new Error();
+      const base = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+      returnUrl = `${base}/settings/payments?bachs=complete`;
     } catch {
       throw Object.assign(new Error('Public application URL is not configured.'), { code: 'PUBLIC_APP_URL_NOT_CONFIGURED' });
     }
@@ -368,7 +376,11 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
     }
     const body = await request(configuration, 'POST',
       `/v1/accounts/${encodeURIComponent(account.account_id)}/account-links`,
-      { return_url: returnUrl, refresh_url: `${new URL(appUrl).origin}/settings/payments?bachs=refresh`, type: 'onboarding' },
+      {
+        return_url: returnUrl,
+        refresh_url: `${new URL(appUrl).origin}${new URL(appUrl).pathname.replace(/\/+$/, '')}/settings/payments?bachs=refresh`,
+        type: 'onboarding',
+      },
       `bachs-onboarding-${randomUUID()}`);
     const link = body?.data && typeof body.data === 'object' ? body.data : body;
     let parsed;
@@ -383,6 +395,283 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
       [businessId, account.account_id],
     );
     return { url: parsed.toString(), ...(typeof link.expires_at === 'string' ? { expiresAt: link.expires_at } : {}) };
+  }
+
+  async function createSubscriptionCheckout({ purchase, businessId, planId, billingCycle, appUrl }) {
+    const configuration = getConfiguration(env);
+    if (!configuration.configured) {
+      throw Object.assign(new Error('Bachs is not configured.'), { code: configuration.code });
+    }
+    const normalizedAppUrl = new URL(appUrl);
+    if (normalizedAppUrl.protocol !== 'https:' || normalizedAppUrl.username || normalizedAppUrl.password
+      || normalizedAppUrl.search || normalizedAppUrl.hash) {
+      throw Object.assign(new Error('Public application URL is invalid.'), { code: 'PUBLIC_APP_URL_NOT_CONFIGURED' });
+    }
+    const appBaseUrl = `${normalizedAppUrl.origin}${normalizedAppUrl.pathname.replace(/\/+$/, '')}`;
+    const body = await request(configuration, 'POST', '/v1/checkout-sessions', {
+      pricing: {
+        amount: (Number(purchase.amount) / 100).toFixed(2),
+        currency: purchase.currency,
+      },
+      reference: purchase.external_reference,
+      metadata: {
+        posimara_subscription_purchase_id: purchase.id,
+        posimara_business_id: businessId,
+        posimara_plan_id: planId,
+        posimara_billing_cycle: billingCycle,
+      },
+      success_url: `${appBaseUrl}/subscription?payment=success&reference=${encodeURIComponent(purchase.external_reference)}`,
+      cancel_url: `${appBaseUrl}/subscription?payment=cancelled&reference=${encodeURIComponent(purchase.external_reference)}`,
+    }, `bachs-subscription-${purchase.id}`);
+    const session = body?.data && typeof body.data === 'object' ? body.data : body;
+    const checkoutId = session?.checkout_id;
+    let checkoutUrl;
+    try { checkoutUrl = new URL(session?.checkout_url); } catch { checkoutUrl = null; }
+    const expiryMs = typeof session?.expires_at === 'string' ? Date.parse(session.expires_at) : NaN;
+    const expiresAt = Number.isFinite(expiryMs) ? Math.floor(expiryMs / 1000) : null;
+    if (typeof checkoutId !== 'string' || checkoutId.length === 0 || checkoutId.length > 200
+      || !checkoutUrl || checkoutUrl.protocol !== 'https:'
+      || checkoutUrl.username || checkoutUrl.password
+      || (configuration.environment === 'live'
+        && (String(env.BACHS_CHECKOUT_EXPIRY_COMPATIBLE || '').toLowerCase() !== 'true'
+          || !expiresAt || expiresAt <= Math.floor(Date.now() / 1000)))) {
+      throw Object.assign(new Error('Bachs did not return a valid hosted checkout.'), {
+        code: 'BACHS_INVALID_CHECKOUT_RESPONSE',
+      });
+    }
+    return {
+      checkoutId,
+      checkoutUrl: checkoutUrl.toString(),
+      checkoutExpiresAt: expiresAt,
+    };
+  }
+
+  function verifyWebhookSignature(headers, rawBody) {
+    if (!Buffer.isBuffer(rawBody) || rawBody.length > 1024 * 1024) return false;
+    const secret = String(env.BACHS_WEBHOOK_SECRET || '').trim();
+    if (!secret) return false;
+    const getHeader = (name) => {
+      if (typeof headers?.get === 'function') return headers.get(name) || '';
+      const key = Object.keys(headers || {}).find((item) => item.toLowerCase() === name.toLowerCase());
+      return key ? String(headers[key] || '') : '';
+    };
+    const v2 = getHeader('X-Bachs-Signature-V2');
+    let timestamp;
+    let signatures = [];
+    if (v2) {
+      const fields = v2.split(',').map((field) => field.trim());
+      timestamp = fields.find((field) => field.startsWith('t='))?.slice(2);
+      signatures = fields.filter((field) => field.startsWith('v1=')).map((field) => field.slice(3));
+    } else {
+      timestamp = getHeader('X-Bachs-Timestamp');
+      signatures = getHeader('X-Bachs-Signature').split(',')
+        .map((signature) => signature.trim().replace(/^sha256=/i, ''));
+    }
+    if (!/^\d{1,12}$/.test(timestamp || '') || !signatures.length
+      || signatures.some((signature) => !/^[a-f0-9]{64}$/i.test(signature))) return false;
+    const seconds = Number(timestamp);
+    if (!Number.isSafeInteger(seconds)
+      || Math.abs(Math.floor(Date.now() / 1000) - seconds) > WEBHOOK_MAX_AGE_SECONDS) return false;
+    const expected = createHmac('sha256', secret)
+      .update(timestamp).update('.').update(rawBody).digest();
+    return signatures.some((signature) => {
+      const received = Buffer.from(signature, 'hex');
+      return received.length === expected.length && timingSafeEqual(received, expected);
+    });
+  }
+
+  const providerAmountToMinorUnits = (value) => {
+    if (typeof value !== 'string' || !/^\d{1,12}(?:\.\d{1,2})?$/.test(value)) return null;
+    const [whole, fraction = ''] = value.split('.');
+    const amount = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+    return Number.isSafeInteger(amount) ? amount : null;
+  };
+
+  async function handleWebhook({ headers, rawBody, event } = {}) {
+    const configuration = getConfiguration(env);
+    if (!configuration.configured || !String(env.BACHS_WEBHOOK_SECRET || '').trim()) {
+      return { status: 503, body: { code: 'BACHS_WEBHOOK_NOT_CONFIGURED', message: 'Bachs webhook verification is not configured.' } };
+    }
+    if (!verifyWebhookSignature(headers, rawBody)) {
+      return { status: 401, body: { code: 'INVALID_BACHS_SIGNATURE', message: 'Webhook signature is invalid or expired.' } };
+    }
+    const eventId = event?.id || event?.event_id;
+    const eventType = event?.type || event?.event_type;
+    const data = event?.data && typeof event.data === 'object'
+      ? (event.data.object && typeof event.data.object === 'object' ? event.data.object : event.data)
+      : null;
+    if (typeof eventId !== 'string' || !eventId || eventId.length > 200
+      || typeof eventType !== 'string' || !data
+      || (event?.event_source && !['connect', 'all'].includes(event.event_source))) {
+      return { status: 400, body: { code: 'INVALID_BACHS_EVENT', message: 'Webhook event payload is invalid.' } };
+    }
+
+    const payloadHash = createHash('sha256').update(rawBody).digest('hex');
+    const accountValue = event.account;
+    const accountFromEvent = typeof accountValue === 'string' ? accountValue
+      : accountValue && typeof accountValue.id === 'string' ? accountValue.id
+        : typeof event.organization_id === 'string' ? event.organization_id : null;
+    const nestedAccount = data.account;
+    const nestedAccountId = typeof nestedAccount === 'string' ? nestedAccount
+      : nestedAccount && typeof nestedAccount.id === 'string' ? nestedAccount.id : null;
+    const connectedAccountId = event.account_id || event.connected_account_id
+      || data.account_id || accountFromEvent;
+
+    try {
+      const result = await database.transaction(async (tx) => {
+        const seen = await tx.query(
+          'SELECT payload_hash FROM bachs_webhook_events WHERE event_id=$1',
+          [eventId],
+        );
+        if (seen.rows[0]) {
+          return seen.rows[0].payload_hash === payloadHash
+            ? { duplicate: true }
+            : { error: 'event_id_reused' };
+        }
+        const saveEvent = () => tx.query(
+          'INSERT INTO bachs_webhook_events (event_id,payload_hash,event_type) VALUES ($1,$2,$3)',
+          [eventId, payloadHash, eventType],
+        );
+
+        if (eventType === 'account.updated' || eventType === 'capability.updated') {
+          if (typeof connectedAccountId !== 'string'
+            || !/^acct_[A-Za-z0-9_-]{1,120}$/.test(connectedAccountId)) {
+            return { error: 'invalid_account' };
+          }
+          if (nestedAccountId && nestedAccountId !== connectedAccountId) return { error: 'account_mismatch' };
+          const accountResult = await tx.query(
+            `SELECT business_id,capabilities_json FROM bachs_business_accounts WHERE account_id=$1 FOR UPDATE`,
+            [connectedAccountId],
+          );
+          const account = accountResult.rows[0];
+          if (!account) return { error: 'account_not_found' };
+          if (eventType === 'account.updated') {
+            if (!Array.isArray(data.outstanding)
+              || data.outstanding.some((item) => typeof item !== 'string')) return { error: 'invalid_account_event' };
+            const onboardingStatus = data.outstanding.length === 0 ? 'submitted' : 'in_progress';
+            await tx.query(
+              `UPDATE bachs_business_accounts SET onboarding_status=$1,updated_at=CURRENT_TIMESTAMP
+               WHERE business_id=$2 AND account_id=$3`,
+              [onboardingStatus, account.business_id, connectedAccountId],
+            );
+          } else {
+            const capabilityName = data.capability;
+            const capabilityStatus = data.status;
+            if (typeof capabilityName !== 'string' || !/^[a-z][a-z0-9_]{0,80}$/.test(capabilityName)
+              || !['active', 'restricted', 'pending', 'unrequested', 'unsupported'].includes(capabilityStatus)) {
+              return { error: 'invalid_capability_event' };
+            }
+            let capabilities = account.capabilities_json || {};
+            if (typeof capabilities === 'string') {
+              try { capabilities = JSON.parse(capabilities); } catch { capabilities = {}; }
+            }
+            if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities)) capabilities = {};
+            const previous = capabilities[capabilityName] && typeof capabilities[capabilityName] === 'object'
+              ? capabilities[capabilityName] : {};
+            capabilities[capabilityName] = {
+              ...previous,
+              status: capabilityStatus,
+              ...(typeof data.requested === 'boolean' ? { requested: data.requested } : {}),
+              confirmed: true,
+            };
+            await tx.query(
+              `UPDATE bachs_business_accounts SET capabilities_json=$1,updated_at=CURRENT_TIMESTAMP
+               WHERE business_id=$2 AND account_id=$3`,
+              [JSON.stringify(capabilities), account.business_id, connectedAccountId],
+            );
+          }
+          await saveEvent();
+          return { updated: true };
+        }
+
+        if (eventType === 'checkout.completed' || eventType === 'collection.succeeded') {
+          const checkoutId = data.checkout_id || data.checkout_session_id || data.id;
+          if (typeof checkoutId !== 'string') return { error: 'invalid_checkout_event' };
+          const purchaseResult = await tx.query(
+            `SELECT id,business_id,plan_id,amount,currency,status FROM subscription_purchases
+             WHERE checkout_id=$1 FOR UPDATE`,
+            [checkoutId],
+          );
+          const purchase = purchaseResult.rows[0];
+          if (!purchase) {
+            await saveEvent();
+            return { ignored: true };
+          }
+          const platformAccountId = String(env.BACHS_PLATFORM_ACCOUNT_ID || '').trim();
+          if (platformAccountId && connectedAccountId !== platformAccountId) return { error: 'account_mismatch' };
+          if (data.amount === undefined
+            || providerAmountToMinorUnits(data.amount) !== Number(purchase.amount)
+            || String(data.currency || '').toUpperCase() !== String(purchase.currency || '').toUpperCase()) {
+            return { error: 'amount_or_currency_mismatch' };
+          }
+          const collectionSucceeded = eventType === 'collection.succeeded'
+            || data.status === 'SUCCEEDED'
+            || data.collection?.status === 'succeeded'
+            || data.collection_status === 'succeeded'
+            || data.collection_succeeded === true;
+          const paymentPaid = eventType === 'checkout.completed' && data.payment_status === 'paid';
+          if (!collectionSucceeded && !paymentPaid) {
+            await saveEvent();
+            return { ignored: true };
+          }
+          if (purchase.status !== 'pending') {
+            await saveEvent();
+            return { duplicate: true };
+          }
+          await tx.query(
+            `UPDATE subscription_purchases SET status='paid',external_reference=$1,updated_at=CURRENT_TIMESTAMP
+             WHERE id=$2 AND status='pending'`,
+            [checkoutId, purchase.id],
+          );
+          await tx.query(
+            `UPDATE business_subscriptions
+             SET plan_id=$1,status='active',assignment_source='paid',assigned_by=NULL,updated_at=CURRENT_TIMESTAMP
+             WHERE business_id=$2`,
+            [purchase.plan_id, purchase.business_id],
+          );
+          await tx.query(
+            `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
+             VALUES ($1,$2,NULL,'subscription.paid',$3::jsonb)`,
+            [randomUUID(), purchase.business_id, JSON.stringify({
+              purchaseId: purchase.id, planId: purchase.plan_id, checkoutId,
+            })],
+          );
+          await saveEvent();
+          return { activated: true };
+        }
+
+        await saveEvent();
+        return { ignored: true };
+      });
+      if (result.error === 'event_id_reused') {
+        return { status: 409, body: { code: 'BACHS_EVENT_ID_REUSED', message: 'Event ID was reused with a different payload.' } };
+      }
+      if (result.error === 'invalid_account' || result.error === 'invalid_account_event'
+        || result.error === 'invalid_capability_event' || result.error === 'invalid_checkout_event') {
+        return { status: 400, body: { code: 'INVALID_BACHS_EVENT', message: 'Webhook event payload is invalid.' } };
+      }
+      if (result.error === 'account_not_found') {
+        return { status: 404, body: { code: 'BACHS_ACCOUNT_NOT_FOUND', message: 'Connect event does not match a provisioned business account.' } };
+      }
+      if (result.error === 'account_mismatch') {
+        return { status: 409, body: { code: 'BACHS_ACCOUNT_MISMATCH', message: 'Webhook account does not match the expected account.' } };
+      }
+      if (result.error === 'amount_or_currency_mismatch') {
+        return { status: 409, body: { code: 'BACHS_AMOUNT_OR_CURRENCY_MISMATCH', message: 'Provider amount or currency does not match the subscription purchase.' } };
+      }
+      return {
+        status: 200,
+        body: {
+          received: true,
+          duplicate: Boolean(result.duplicate),
+          ignored: Boolean(result.ignored),
+          activated: Boolean(result.activated),
+          updated: Boolean(result.updated),
+        },
+      };
+    } catch {
+      return { status: 500, body: { code: 'BACHS_WEBHOOK_PROCESSING_FAILED', message: 'Verified provider event could not be committed; provider retry is safe.' } };
+    }
   }
 
   function start() {
@@ -400,7 +689,18 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
     timer = null;
   }
 
-  return { configure, drain, status, retry, createOnboardingLink, start, stop, getConfiguration };
+  return {
+    configure,
+    drain,
+    status,
+    retry,
+    createOnboardingLink,
+    createSubscriptionCheckout,
+    handleWebhook,
+    start,
+    stop,
+    getConfiguration: () => getConfiguration(env),
+  };
 }
 
 module.exports = { createPostgresBachsService, getConfiguration, isPublicAddress };

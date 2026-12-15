@@ -5,8 +5,9 @@ const cors = require('cors');
 const rateLimit = require('express-rate-limit');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { randomUUID, createHash } = require('node:crypto');
+const { randomBytes, randomUUID, createHash } = require('node:crypto');
 const { z } = require('zod');
+const { PLAN_CATALOG } = require('./plan-catalog');
 const {
   requirePostgresFeature,
   requirePostgresPermissionFeature,
@@ -77,10 +78,32 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
   }));
   app.use(express.json({
     limit: '2mb',
+    type(req) {
+      const pathname = req.originalUrl.split('?')[0];
+      if (pathname === '/api/products' || pathname.startsWith('/api/products/')) return false;
+      return req.is('application/json');
+    },
     verify(req, res, buffer) {
-      if (req.originalUrl === '/api/payments/mock/webhook') req.rawBody = Buffer.from(buffer);
+      if ([
+        '/api/payments/mock/webhook',
+        '/api/webhooks/bachs',
+        '/api/payments/bachs/webhook',
+      ].includes(req.originalUrl.split('?')[0])) req.rawBody = Buffer.from(buffer);
     },
   }));
+  const productJsonParser = express.json({ limit: '5mb' });
+  app.use('/api/products', (req, res, next) => {
+    productJsonParser(req, res, (error) => {
+      if (!error) return next();
+      if (error.type === 'entity.too.large') {
+        return res.status(413).json({ message: 'Product request body must not exceed 5 MB.' });
+      }
+      if (error.type === 'entity.parse.failed') {
+        return res.status(400).json({ message: 'Product request body must contain valid JSON.' });
+      }
+      return next(error);
+    });
+  });
 
   async function authRequired(req, res, next) {
     const header = req.headers.authorization || '';
@@ -272,7 +295,8 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
           [businessId, businessName, email],
         );
         await tx.query(
-          `INSERT INTO business_subscriptions (business_id,plan_id) VALUES ($1,'basic')`,
+          `INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source)
+           VALUES ($1,'basic','suspended','signup')`,
           [businessId],
         );
         await tx.query(
@@ -359,6 +383,190 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
         },
       });
     } catch (error) {
+      return next(error);
+    }
+  });
+
+  function subscriptionCheckoutReadiness() {
+    const configuration = bachs.getConfiguration();
+    const blockers = [];
+    if (!configuration.configured) blockers.push(configuration.code);
+    if (!String(env.BACHS_WEBHOOK_SECRET || '').trim()) blockers.push('BACHS_WEBHOOK_SECRET_NOT_CONFIGURED');
+    let appUrl = null;
+    try {
+      const parsed = new URL(String(env.PUBLIC_APP_URL || env.APP_URL || '').trim());
+      if (parsed.protocol === 'https:' && parsed.hostname && !parsed.username && !parsed.password
+        && !parsed.search && !parsed.hash) appUrl = parsed.toString().replace(/\/+$/, '');
+    } catch { /* Missing or invalid public URLs fail closed. */ }
+    if (!appUrl) blockers.push('PUBLIC_APP_URL_NOT_CONFIGURED');
+    if (env.NODE_ENV === 'production' && configuration.environment !== 'live') {
+      blockers.push('BACHS_LIVE_ENVIRONMENT_REQUIRED_FOR_PRODUCTION');
+    }
+    if (configuration.configured && configuration.environment === 'live'
+      && String(env.BACHS_CHECKOUT_EXPIRY_COMPATIBLE || '').toLowerCase() !== 'true') {
+      blockers.push('BACHS_CHECKOUT_EXPIRY_NOT_CONFIRMED');
+    }
+    return {
+      available: blockers.length === 0,
+      environment: configuration.configured ? configuration.environment : 'not_configured',
+      blockers: [...new Set(blockers)],
+      appUrl,
+    };
+  }
+
+  const subscriptionCheckoutRateLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.get('/api/business/subscription/checkout-readiness', authRequired, (req, res) => {
+    const { appUrl, ...readiness } = subscriptionCheckoutReadiness();
+    return res.json({
+      ...readiness,
+      message: readiness.available
+        ? 'Secure plan checkout is ready.'
+        : 'Plan checkout is not ready. Complete the listed payment setup requirements.',
+    });
+  });
+  app.post('/api/business/subscription/checkout', authRequired, subscriptionCheckoutRateLimit, async (req, res, next) => {
+    if (req.user.role !== 'Owner') {
+      return res.status(403).json({ code: 'OWNER_REQUIRED', message: 'Only the business owner can purchase a plan.' });
+    }
+    const parsed = z.object({
+      planId: z.enum(['basic', 'pro', 'business']),
+      billingCycle: z.enum(['monthly', 'annual']).default('monthly'),
+    }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ code: 'INVALID_PLAN_CHECKOUT', message: 'A valid plan and billing cycle are required.' });
+    }
+
+    const businessId = req.user.business_id;
+    const plan = PLAN_CATALOG.find((item) => item.id === parsed.data.planId);
+    if (!plan) return res.status(400).json({ code: 'INVALID_PLAN', message: 'The requested plan is unavailable.' });
+    const amount = Math.round(plan.price * 100
+      * (parsed.data.billingCycle === 'annual' ? 12 * 0.8 : 1));
+    try {
+      const currentResult = await database.query(
+        'SELECT plan_id,status FROM business_subscriptions WHERE business_id=$1',
+        [businessId],
+      );
+      if (currentResult.rows[0]?.plan_id === plan.id && currentResult.rows[0].status === 'active') {
+        return res.status(409).json({ code: 'PLAN_ALREADY_ACTIVE', message: 'This plan is already active on your workspace.' });
+      }
+
+      const readiness = subscriptionCheckoutReadiness();
+      if (!readiness.available) {
+        const notConfigured = !bachs.getConfiguration().configured;
+        return res.status(503).json({
+          code: notConfigured ? 'BACHS_NOT_CONFIGURED' : 'BACHS_COLLECTION_NOT_READY',
+          message: notConfigured
+            ? 'Plan payment is unavailable because Bachs is not configured on this server.'
+            : 'Plan payment is unavailable until Bachs checkout setup is complete.',
+          blockers: readiness.blockers,
+        });
+      }
+
+      const purchase = await database.transaction(async (tx) => {
+        await tx.query('SELECT id FROM businesses WHERE id=$1 FOR UPDATE', [businessId]);
+        const now = Math.floor(Date.now() / 1000);
+        await tx.query(
+          `UPDATE subscription_purchases SET status='expired',updated_at=CURRENT_TIMESTAMP
+           WHERE business_id=$1 AND status='pending' AND checkout_expires_at IS NOT NULL
+             AND checkout_expires_at<=$2`,
+          [businessId, now],
+        );
+        const pending = await tx.query(
+          `SELECT * FROM subscription_purchases WHERE business_id=$1 AND status='pending'
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+          [businessId],
+        );
+        if (pending.rows[0]) {
+          const existing = pending.rows[0];
+          if (existing.plan_id !== plan.id || existing.billing_cycle !== parsed.data.billingCycle) {
+            return { conflict: true };
+          }
+          return existing;
+        }
+        const id = randomUUID();
+        const reference = `SUB-${randomBytes(8).toString('hex').toUpperCase()}`;
+        const inserted = await tx.query(
+          `INSERT INTO subscription_purchases
+             (id,business_id,plan_id,billing_cycle,amount,currency,status,provider,external_reference)
+           VALUES ($1,$2,$3,$4,$5,'USD','pending','bachs',$6) RETURNING *`,
+          [id, businessId, plan.id, parsed.data.billingCycle, amount, reference],
+        );
+        return inserted.rows[0];
+      });
+      if (purchase.conflict) {
+        return res.status(409).json({
+          code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+          message: 'A plan checkout is already pending. Complete or wait for it to expire before choosing another plan.',
+        });
+      }
+      if (purchase.checkout_url
+        && (!purchase.checkout_expires_at || Number(purchase.checkout_expires_at) > Math.floor(Date.now() / 1000))) {
+        return res.json({
+          checkoutUrl: purchase.checkout_url,
+          purchaseId: purchase.id,
+          reference: purchase.external_reference,
+          amount: Number((Number(purchase.amount) / 100).toFixed(2)),
+          currency: purchase.currency,
+          status: 'pending',
+        });
+      }
+
+      const hosted = await bachs.createSubscriptionCheckout({
+        purchase,
+        businessId,
+        planId: plan.id,
+        billingCycle: parsed.data.billingCycle,
+        appUrl: readiness.appUrl,
+      });
+      await database.query(
+        `UPDATE subscription_purchases
+         SET checkout_id=$1,checkout_url=$2,checkout_expires_at=$3,updated_at=CURRENT_TIMESTAMP
+         WHERE id=$4 AND business_id=$5 AND status='pending'`,
+        [hosted.checkoutId, hosted.checkoutUrl, hosted.checkoutExpiresAt, purchase.id, businessId],
+      );
+      await database.query(
+        `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
+         VALUES ($1,$2,$3,'subscription.checkout.created',$4::jsonb)`,
+        [randomUUID(), businessId, req.user.id, JSON.stringify({
+          purchaseId: purchase.id,
+          planId: plan.id,
+          billingCycle: parsed.data.billingCycle,
+          amount: purchase.amount,
+          reference: purchase.external_reference,
+        })],
+      );
+      return res.json({
+        checkoutUrl: hosted.checkoutUrl,
+        purchaseId: purchase.id,
+        reference: purchase.external_reference,
+        amount: Number((Number(purchase.amount) / 100).toFixed(2)),
+        currency: purchase.currency,
+        status: 'pending',
+      });
+    } catch (error) {
+      if (error?.code === '23505') {
+        return res.status(409).json({
+          code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+          message: 'A plan checkout is already pending. Complete or wait for it to expire before choosing another plan.',
+        });
+      }
+      if (error?.code === 'BACHS_TEST_TRANSPORT_REQUIRED') {
+        return res.status(503).json({
+          code: 'BACHS_TEST_TRANSPORT_REQUIRED',
+          message: 'A mocked Bachs transport is required; no provider request was sent.',
+        });
+      }
+      if (/^[A-Z0-9_]{1,60}$/.test(error?.code || '')) {
+        return res.status(502).json({
+          code: error.code,
+          message: 'Bachs checkout could not be created. No payment was taken.',
+        });
+      }
       return next(error);
     }
   });
@@ -469,7 +677,12 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
       return next(error);
     }
   });
-  app.post(['/api/payments/bachs/onboarding-link', '/api/bachs/onboarding-link'], authRequired, bachsOwnerOnly, bachsSetupRateLimit, async (req, res) => {
+  app.post([
+    '/api/payments/bachs/onboarding-link',
+    '/api/bachs/onboarding-link',
+    '/api/payments/bachs/onboarding-refresh',
+    '/api/bachs/onboarding-refresh',
+  ], authRequired, bachsOwnerOnly, bachsSetupRateLimit, async (req, res) => {
     try {
       return res.json(await bachs.createOnboardingLink(req.user.business_id));
     } catch (error) {
@@ -479,6 +692,20 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
         : code === 'CONNECTED_ACCOUNT_NOT_READY' ? 409 : 502;
       return res.status(status).json({ code, message: 'Bachs onboarding link could not be created.' });
     }
+  });
+  const bachsWebhookRateLimit = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+  app.post(['/api/webhooks/bachs', '/api/payments/bachs/webhook'], bachsWebhookRateLimit, async (req, res) => {
+    const result = await bachs.handleWebhook({
+      headers: req.headers,
+      rawBody: req.rawBody,
+      event: req.body,
+    });
+    return res.status(result.status).json(result.body);
   });
 
   app.get('/api/capabilities', (req, res) => res.json({
@@ -512,6 +739,8 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
       'integrations.list/detail/metadata/mappings/history/queue-sync/retry-failed',
       'developer-api-keys.list/create/revoke',
       'bachs.account.status/provisioning.retry/onboarding-link',
+      'bachs.account.onboarding-refresh/signed-webhook-status',
+      'subscription.checkout/readiness/signed-webhook-activation',
     ],
     unsupported: [
       'offline non-cash sales and conflict-resolution workflows',
@@ -521,7 +750,7 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
       'GET/DELETE /api/suppliers/:supplierId',
       'business logo upload and generic/workspace/discount/notification/payment-method settings routes',
       'GET /api/transactions and GET /api/transactions/:transactionId',
-      'Bachs payout readiness, payout destinations/requests/transactions, webhook confirmation, and production webhooks',
+      'Bachs payout readiness, payout destinations/requests/transactions, and production QR payment processing',
       'real-provider payment initiation/confirmation/verification, production manual confirmation, and refund disbursement',
       'only synthetic payment initiation/confirmation/verification and synthetic mock webhooks are available',
     ],

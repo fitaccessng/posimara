@@ -77,7 +77,7 @@ test('core POS flow keeps stock and order state consistent', async () => {
     assert.equal(db.prepare('SELECT COUNT(*) AS count FROM subscription_purchases WHERE business_id=?')
       .get(registrationResult.body.user.business_id).count, 0);
 
-    db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+    db.prepare("UPDATE business_subscriptions SET plan_id='pro',status='active',assignment_source='paid' WHERE business_id=?")
       .run(registrationResult.body.user.business_id);
     const token = registrationResult.body.token;
     assert.ok(token, 'registration response should include a token');
@@ -245,7 +245,7 @@ test('test-only payment verification, refunds, and staff permissions use real or
       }),
     });
     assert.equal(ownerRegistration.response.status, 201);
-    db.prepare("UPDATE business_subscriptions SET plan_id='pro' WHERE business_id=?")
+    db.prepare("UPDATE business_subscriptions SET plan_id='pro',status='active',assignment_source='paid' WHERE business_id=?")
       .run(ownerRegistration.body.user.business_id);
     const ownerToken = ownerRegistration.body.token;
 

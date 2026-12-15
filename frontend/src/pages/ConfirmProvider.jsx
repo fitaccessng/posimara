@@ -4,6 +4,7 @@ import './confirmation-modal.css';
 
 export function ConfirmProvider({ children }) {
   const [dialog, setDialog] = useState(null);
+  const [feedback, setFeedback] = useState(null);
   const pendingRef = useRef(null);
 
   const confirm = useCallback((options) => new Promise((resolve) => {
@@ -33,6 +34,12 @@ export function ConfirmProvider({ children }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dialog, close]);
 
+  useEffect(() => {
+    const showFeedback = (event) => setFeedback(event.detail);
+    window.addEventListener('posimara:feedback', showFeedback);
+    return () => window.removeEventListener('posimara:feedback', showFeedback);
+  }, []);
+
   useEffect(() => () => pendingRef.current?.(false), []);
 
   return (
@@ -57,6 +64,21 @@ export function ConfirmProvider({ children }) {
               >
                 {dialog.confirmLabel}
               </button>
+            </div>
+          </section>
+        </div>
+      )}
+      {feedback && (
+        <div className="im-feedback-backdrop">
+          <section className={`im-feedback-dialog is-${feedback.type}`} role="alertdialog" aria-modal="true" aria-labelledby="im-feedback-title" aria-describedby="im-feedback-message">
+            <span className="im-feedback-mark" aria-hidden="true">{feedback.type === 'success' ? '✓' : '!'}</span>
+            <div className="im-feedback-copy">
+              <p className="im-confirm-eyebrow">{feedback.type === 'success' ? 'Completed' : 'Action needed'}</p>
+              <h2 id="im-feedback-title">{feedback.title}</h2>
+              <p id="im-feedback-message">{feedback.message}</p>
+            </div>
+            <div className="im-confirm-actions">
+              <button type="button" className="im-confirm-accept" autoFocus onClick={() => setFeedback(null)}>Continue</button>
             </div>
           </section>
         </div>

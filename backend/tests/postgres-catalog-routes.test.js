@@ -10,7 +10,9 @@ class CatalogFakeDatabase {
       products: [
         {
           id: 'parent-1', business_id: 'biz-1', name: 'Tee', description: 'Cotton tee',
-          sku: 'TEE', barcode: 'PARENT-BAR', category: 'Clothing', image: '',
+          sku: 'TEE', barcode: 'PARENT-BAR', category: 'Clothing',
+          image: 'https://images.example.test/tee.png',
+          images_json: JSON.stringify(['https://images.example.test/tee.png', 'https://images.example.test/tee-side.png']),
           selling_price: 2500, cost_price: 1000, quantity: 0, min_stock: 3,
           status: 'active', parent_product_id: null,
         },
@@ -85,11 +87,11 @@ class CatalogFakeDatabase {
       return rows(state.products.filter((p) => p.business_id === values[0] && p.barcode === values[1] && p.id !== values[2]));
     }
     if (q.startsWith('insert into products (id,business_id,branch_id,name,description,sku,barcode,category,image,')) {
-      const [id, business_id, branch_id, name, description, sku, barcode, category, image,
+      const [id, business_id, branch_id, name, description, sku, barcode, category, image, images_json,
         selling_price, cost_price, quantity, min_stock, parent_product_id,
         variation_type, variation_value, variation_type2, variation_value2] = values;
       state.products.push({
-        id, business_id, branch_id, name, description, sku, barcode, category, image,
+        id, business_id, branch_id, name, description, sku, barcode, category, image, images_json,
         selling_price, cost_price, quantity, min_stock, status: 'active', parent_product_id,
         variation_type, variation_value, variation_type2, variation_value2,
       });
@@ -204,6 +206,9 @@ test('variation CRUD preserves branch inventory, validates duplicate options, an
   assert.equal(created.body.parent_product_id, 'parent-1');
   assert.equal(created.body.quantity, 5);
   assert.equal(created.body.selling_price, 25);
+  assert.deepEqual(created.body.images, [
+    'https://images.example.test/tee.png', 'https://images.example.test/tee-side.png',
+  ]);
   assert.equal(context.database.state.stock[0].quantity, 5);
 
   const duplicate = await request(context, 'POST', '/api/products/:productId/variations', {

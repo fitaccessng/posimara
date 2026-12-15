@@ -18,7 +18,14 @@ const https = require('node:https');
 const net = require('node:net');
 const { z } = require('zod');
 const { mountFrontend } = require('./frontend');
-const { isValidProductImage } = require('./product-validation');
+const {
+  isValidProductImage,
+  isValidProductImages,
+  normalizeProductImages,
+  productImagesFromRow,
+  serializeProductImages,
+  MAX_PRODUCT_IMAGES,
+} = require('./product-validation');
 const { createPinnedHttpsLookup } = require('./pinned-https-lookup');
 const {
   ensurePlatformSchema, effectiveFeature, enforceFeature, installPlatformAdminRoutes,
@@ -1033,6 +1040,7 @@ function extractProviderResource(provider, response, resource) {
 async function syncProduct(integration, credentials, productId) {
   const product = db.prepare('SELECT * FROM products WHERE id=? AND business_id=?').get(productId, integration.business_id);
   if (!product) return;
+  const productImages = productImagesFromRow(product);
   const mapping = getExternalMappingDetails(integration.id, 'product', product.id);
   const mappedId = mapping?.external_id || null;
   const stock = db.prepare('SELECT COALESCE(SUM(MAX(quantity-reserved,0)),0) AS quantity FROM inventory WHERE product_id=? AND business_id=?')
@@ -1049,7 +1057,7 @@ async function syncProduct(integration, credentials, productId) {
       regular_price: formatMoney(product.selling_price).toFixed(2),
       manage_stock: true, stock_quantity: stock, status: product.status === 'active' ? 'publish' : 'draft',
       meta_data: product.barcode ? [{ key: 'posimara_barcode', value: product.barcode }] : [],
-      ...(product.image ? { images: [{ src: product.image }] } : {}),
+      ...(productImages.length ? { images: productImages.map((src) => ({ src })) } : {}),
     };
     const response = await integrationRequest(integration, credentials, method, path, body);
     const saved = extractProviderResource(integration.provider, response, resource);
@@ -1069,7 +1077,7 @@ async function syncProduct(integration, credentials, productId) {
         sku: product.sku || '', barcode: product.barcode || '', price: formatMoney(product.selling_price).toFixed(2),
         inventory_management: 'shopify',
       }],
-      ...(product.image ? { images: [{ src: product.image }] } : {}),
+      ...(productImages.length ? { images: productImages.map((src) => ({ src })) } : {}),
     } };
     const response = await integrationRequest(integration, credentials, method, path, body);
     const saved = extractProviderResource(integration.provider, response, resource);
@@ -1593,6 +1601,7 @@ function createTables() {
       barcode TEXT,
       category TEXT,
       image TEXT,
+      images_json TEXT NOT NULL DEFAULT '[]',
       selling_price INTEGER NOT NULL DEFAULT 0,
       cost_price INTEGER NOT NULL DEFAULT 0,
       quantity INTEGER NOT NULL DEFAULT 0,
@@ -2699,6 +2708,39 @@ function runMigrations() {
     `);
     db.exec('INSERT INTO schema_migrations (version) VALUES (31)');
   })();
+  if (!isApplied(32)) db.transaction(() => {
+    db.prepare(`
+      UPDATE business_subscriptions
+      SET status='suspended',assignment_source='signup',updated_at=CURRENT_TIMESTAMP
+      WHERE plan_id='basic' AND status='active'
+        AND assignment_source='manual' AND assigned_by IS NULL
+    `).run();
+    db.exec('INSERT INTO schema_migrations (version) VALUES (32)');
+  })();
+  if (!isApplied(33)) db.transaction(() => {
+    const productColumns = new Set(db.prepare('PRAGMA table_info(products)').all().map((column) => column.name));
+    if (!productColumns.has('images_json')) {
+      db.exec("ALTER TABLE products ADD COLUMN images_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    const updateImages = db.prepare(
+      `UPDATE products SET images_json=? WHERE id=? AND images_json='[]' AND image IS NOT NULL AND image<>''`
+    );
+    for (const product of db.prepare("SELECT id,image FROM products WHERE image IS NOT NULL AND image<>''").all()) {
+      updateImages.run(JSON.stringify([product.image]), product.id);
+    }
+    db.exec(`
+      DROP TRIGGER IF EXISTS integration_enqueue_product_update;
+      CREATE TRIGGER integration_enqueue_product_update
+      AFTER UPDATE OF name,description,sku,barcode,category,image,images_json,selling_price,cost_price,quantity,min_stock,status,
+        open_market,minimum_price,maximum_price ON products BEGIN
+        INSERT INTO integration_sync_events(id,business_id,integration_id,event_type,entity_type,entity_id)
+        SELECT lower(hex(randomblob(16))), NEW.business_id, i.id, 'product.upsert', 'product', NEW.id
+        FROM integrations i WHERE i.business_id=NEW.business_id AND i.status IN ('configured','connected')
+          AND i.credentials_encrypted IS NOT NULL;
+      END;
+    `);
+    db.exec('INSERT INTO schema_migrations (version) VALUES (33)');
+  })();
 }
 
 function listProducts(businessId, search = '') {
@@ -2718,8 +2760,7 @@ function listProducts(businessId, search = '') {
   );
 
   return rows.map((item) => ({
-    ...item,
-    image: item.image?.startsWith('data:') ? '' : item.image,
+    ...serializeProductImages(item, { includeDataUrls: false }),
     selling_price: formatMoney(item.selling_price),
     cost_price: formatMoney(item.cost_price),
     minimum_price: formatMoney(item.minimum_price),
@@ -2776,13 +2817,29 @@ const bulkProductsJsonParser = express.json({ limit: BULK_PRODUCTS_JSON_LIMIT })
 app.use(express.json({
   limit: '2mb',
   type(req) {
-    if (req.method === 'POST' && req.path === '/api/products/bulk') return false;
+    const pathname = req.originalUrl.split('?')[0];
+    if (pathname === '/api/products' || pathname.startsWith('/api/products/')) return false;
     return req.is('application/json');
   },
   verify(req, res, buffer) {
     req.rawBody = Buffer.from(buffer);
   },
 }));
+const productJsonParser = express.json({ limit: '5mb' });
+app.use('/api/products', (req, res, next) => {
+  const pathname = req.originalUrl.split('?')[0];
+  if (pathname === '/api/products/bulk' || pathname.startsWith('/api/products/bulk/')) return next();
+  productJsonParser(req, res, (error) => {
+    if (!error) return next();
+    if (error.type === 'entity.too.large') {
+      return res.status(413).json({ message: 'Product request body must not exceed 5 MB.' });
+    }
+    if (error.type === 'entity.parse.failed') {
+      return res.status(400).json({ message: 'Product request body must contain valid JSON.' });
+    }
+    return next(error);
+  });
+});
 morgan.token('redacted-url', (req) => req.originalUrl
   .replace(/(\/api\/public\/qr-payments\/)[^/?#]+/g, '$1[redacted]')
   .replace(/(\/api\/public\/receipts\/)[^/?#]+/g, '$1[redacted]'));
@@ -3132,8 +3189,10 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
   db.transaction(() => {
     db.prepare('INSERT INTO businesses (id, name, email, phone, currency, timezone) VALUES (?, ?, ?, ?, ?, ?)')
       .run(businessId, businessName, email, '', 'NGN', 'Africa/Lagos');
-    db.prepare('INSERT INTO business_subscriptions (business_id, plan_id) VALUES (?, ?)')
-      .run(businessId, 'basic');
+    db.prepare(
+      `INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source)
+       VALUES (?,?,'suspended','signup')`
+    ).run(businessId, 'basic');
     db.prepare('INSERT INTO branches (id, business_id, name, address) VALUES (?, ?, ?, ?)')
       .run(branchId, businessId, 'Main Branch', 'Head Office');
     const passwordHash = bcrypt.hashSync(password, 10);
@@ -4098,7 +4157,7 @@ app.post('/api/announcements', authRequired, requirePermission('settings.manage'
   ).get(id, businessId));
 });
 
-app.get('/api/dashboard', authRequired, (req, res) => {
+app.get('/api/dashboard', authRequired, enforceFeature(db, 'reports'), (req, res) => {
   const businessId = fromBusiness(req);
   const businessName = db.prepare('SELECT name FROM businesses WHERE id = ?').get(businessId)?.name || '';
   const today = new Date().toISOString().slice(0, 10);
@@ -4151,7 +4210,7 @@ function getProductVariation(productId, businessId, branchId) {
   if (!row) return null;
   const quantity = row.stock_quantity ?? 0;
   return {
-    ...row,
+    ...serializeProductImages(row),
     parentProductId: row.parent_product_id,
     optionType: row.variation_type,
     optionValue: row.variation_value,
@@ -4253,15 +4312,17 @@ app.post('/api/products/:productId/variations', authRequired, requirePermission(
     const minStock = parsed.data.minStock ?? parent.min_stock;
     db.prepare(
       `INSERT INTO products
-       (id, business_id, branch_id, name, description, sku, barcode, category, image,
+       (id, business_id, branch_id, name, description, sku, barcode, category, image, images_json,
         selling_price, cost_price, quantity, min_stock, status, parent_product_id,
         variation_type, variation_value, variation_type2, variation_value2)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`
     ).run(
       id, businessId, branchId,
       `${parent.name} (${parsed.data.optionValue}${parsed.data.optionValue2 ? ` / ${parsed.data.optionValue2}` : ''})`,
       parent.description,
-      sku, barcode, parent.category, parent.image, toCents(parsed.data.sellingPrice), toCents(parsed.data.costPrice),
+      sku, barcode, parent.category, parent.image,
+      JSON.stringify(productImagesFromRow(parent)),
+      toCents(parsed.data.sellingPrice), toCents(parsed.data.costPrice),
       parsed.data.quantity, minStock, parent.id, parsed.data.optionType, parsed.data.optionValue,
       parsed.data.optionType2 || null, parsed.data.optionValue2 || null,
     );
@@ -4470,6 +4531,9 @@ const productCreateFields = z.object({
   barcode: z.string().default(''),
   category: z.string().default('General'),
   image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
+  images: z.array(
+    z.string().refine(isValidProductImage, 'Each image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.'),
+  ).max(MAX_PRODUCT_IMAGES).refine(isValidProductImages, 'Images must contain at most 5 supported images and 2.5 MB of image data.').optional(),
   sellingPrice: z.number().finite().min(0).max(1000000000),
   costPrice: z.number().finite().min(0).max(1000000000),
   quantity: z.number().int().min(0).max(1000000000),
@@ -4487,11 +4551,14 @@ const openMarketPriceMessage = {
   path: ['minimumPrice'],
 };
 const productCreateSchema = productCreateFields.refine(validOpenMarketPrice, openMarketPriceMessage);
+const bulkImageUrl = z.string().url('Image must be a valid HTTP or HTTPS URL.')
+  .refine((value) => ['http:', 'https:'].includes(new URL(value).protocol), {
+    message: 'Image URL must use http or https.',
+  });
 const bulkProductCreateSchema = productCreateFields.extend({
-  image: z.string().url('Image must be a valid HTTP or HTTPS URL.')
-    .refine((value) => ['http:', 'https:'].includes(new URL(value).protocol), {
-      message: 'Image URL must use http or https.',
-    })
+  image: bulkImageUrl.optional(),
+  images: z.array(bulkImageUrl).max(MAX_PRODUCT_IMAGES)
+    .refine(isValidProductImages, 'Images must contain at most 5 supported images and 2.5 MB of image data.')
     .optional(),
 }).refine(validOpenMarketPrice, openMarketPriceMessage);
 
@@ -4572,8 +4639,10 @@ app.post('/api/products/bulk', authRequired, requirePermission('products.manage'
   const productsToCreate = parsedRows.map(({ row, product }) => ({
     row,
     ...product,
+    images: normalizeProductImages(product.image, product.images),
     minStock: product.minStock ?? defaultMinStock,
   }));
+  productsToCreate.forEach((product) => { product.image = product.images[0] || ''; });
   for (const product of productsToCreate) {
     if (product.sku) {
       const normalizedSku = product.sku.toLowerCase();
@@ -4622,9 +4691,9 @@ app.post('/api/products/bulk', authRequired, requirePermission('products.manage'
   db.transaction(() => {
     const insertProduct = db.prepare(
       `INSERT INTO products
-         (id, business_id, branch_id, name, description, sku, barcode, category, image,
+         (id, business_id, branch_id, name, description, sku, barcode, category, image, images_json,
           selling_price, cost_price, quantity, min_stock, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')`,
     );
     const insertInventory = db.prepare(
       'INSERT INTO inventory (id, business_id, product_id, branch_id, quantity, reserved) VALUES (?, ?, ?, ?, ?, ?)',
@@ -4638,7 +4707,8 @@ app.post('/api/products/bulk', authRequired, requirePermission('products.manage'
       const id = createdIds[index];
       insertProduct.run(
         id, businessId, branchId, product.name, product.description, product.sku, product.barcode,
-        product.category, product.image || '', toCents(product.sellingPrice), toCents(product.costPrice),
+        product.category, product.image || '', JSON.stringify(product.images),
+        toCents(product.sellingPrice), toCents(product.costPrice),
         product.quantity, product.minStock,
       );
       insertInventory.run(randomUUID(), businessId, id, branchId, product.quantity, 0);
@@ -4698,6 +4768,8 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
     return res.status(409).json({ code: 'INVALID_WORKSPACE_SETTINGS', message: error.message });
   }
   const product = { ...parsed.data, minStock: parsed.data.minStock ?? defaultMinStock };
+  product.images = normalizeProductImages(product.image, product.images);
+  product.image = product.images[0] || '';
   if (product.sku && db.prepare('SELECT id FROM products WHERE business_id = ? AND lower(sku) = lower(?)').get(businessId, product.sku)) {
     return res.status(409).json({ message: 'SKU is already assigned to another product.' });
   }
@@ -4708,14 +4780,15 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
   const productBranchId = getDefaultBranchId(fromBusiness(req));
   db.transaction(() => {
     db.prepare(
-      `INSERT INTO products (id, business_id, branch_id, name, description, sku, barcode, category, image,
+      `INSERT INTO products (id, business_id, branch_id, name, description, sku, barcode, category, image, images_json,
         selling_price, cost_price, quantity, min_stock, status, open_market, minimum_price, maximum_price)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
     ).run(
       id, fromBusiness(req), productBranchId, product.name, product.description,
       product.sku || `SKU-${randomUUID().slice(0, 8).toUpperCase()}`,
       product.barcode || `BAR-${randomUUID().slice(0, 8).toUpperCase()}`,
-      product.category, product.image || '', toCents(product.sellingPrice), toCents(product.costPrice),
+      product.category, product.image || '', JSON.stringify(product.images),
+      toCents(product.sellingPrice), toCents(product.costPrice),
       product.quantity, product.minStock, product.openMarket ? 1 : 0,
       toCents(product.minimumPrice), toCents(product.maximumPrice),
     );
@@ -4736,7 +4809,7 @@ app.post('/api/products', authRequired, requirePermission('products.manage'), (r
     });
   }
   return res.status(201).json({
-    ...created,
+    ...serializeProductImages(created),
     selling_price: formatMoney(created.selling_price),
     cost_price: formatMoney(created.cost_price),
     minimum_price: formatMoney(created.minimum_price),
@@ -5040,6 +5113,21 @@ app.post('/api/payments/initiate', authRequired, requirePermission('payments.cre
 
   const { orderId, method, provider } = parsed.data;
   const businessId = fromBusiness(req);
+  let enabledPaymentMethods;
+  try {
+    enabledPaymentMethods = getPaymentMethodSettings(businessId);
+  } catch (error) {
+    return res.status(409).json({
+      code: 'INVALID_PAYMENT_METHOD_CONFIGURATION',
+      message: error.message,
+    });
+  }
+  if (!enabledPaymentMethods[method]) {
+    return res.status(409).json({
+      code: 'PAYMENT_METHOD_DISABLED',
+      message: 'This payment method is disabled for the business. Choose an enabled method or ask an administrator to update payment settings.',
+    });
+  }
   if (provider === 'bachs') {
     if (!['card', 'qr'].includes(method)) {
       return res.status(400).json({
@@ -5962,6 +6050,21 @@ app.post('/api/qr-payments/create', authRequired, requirePermission('payments.cr
   }
 
   const businessId = fromBusiness(req);
+  let enabledPaymentMethods;
+  try {
+    enabledPaymentMethods = getPaymentMethodSettings(businessId);
+  } catch (error) {
+    return res.status(409).json({
+      code: 'INVALID_PAYMENT_METHOD_CONFIGURATION',
+      message: error.message,
+    });
+  }
+  if (!enabledPaymentMethods.qr) {
+    return res.status(409).json({
+      code: 'PAYMENT_METHOD_DISABLED',
+      message: 'QR payments are disabled for the business. Ask an administrator to enable QR payments.',
+    });
+  }
   const order = db.prepare('SELECT * FROM orders WHERE id = ? AND business_id = ?').get(parsed.data.orderId, businessId);
   if (!order) return res.status(404).json({ message: 'Order not found' });
   if (order.payment_status !== 'pending' || order.fulfilment_status === 'cancelled') {
@@ -7358,7 +7461,7 @@ app.get('/api/products/:productId', authRequired, requirePermission('products.vi
   const product = db.prepare('SELECT * FROM products WHERE id = ? AND business_id = ?').get(req.params.productId, fromBusiness(req));
   if (!product) return res.status(404).json({ message: 'Product not found' });
   return res.json({
-    ...product,
+    ...serializeProductImages(product),
     selling_price: formatMoney(product.selling_price),
     cost_price: formatMoney(product.cost_price),
     minimum_price: formatMoney(product.minimum_price),
@@ -7374,6 +7477,9 @@ app.patch('/api/products/:productId', authRequired, requirePermission('products.
     barcode: z.string().max(100).optional(),
     category: z.string().max(80).optional(),
     image: z.string().refine(isValidProductImage, 'Image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.').optional(),
+    images: z.array(
+      z.string().refine(isValidProductImage, 'Each image must be a URL or a PNG, JPEG, or WebP image up to 512 KB.'),
+    ).max(MAX_PRODUCT_IMAGES).refine(isValidProductImages, 'Images must contain at most 5 supported images and 2.5 MB of image data.').optional(),
     sellingPrice: z.number().finite().min(0).optional(),
     costPrice: z.number().finite().min(0).optional(),
     minStock: z.number().int().min(0).optional(),
@@ -7404,21 +7510,30 @@ app.patch('/api/products/:productId', authRequired, requirePermission('products.
   }
   const fields = {
     name: 'name', description: 'description', sku: 'sku', barcode: 'barcode', category: 'category',
-    image: 'image', sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
+    sellingPrice: 'selling_price', costPrice: 'cost_price', minStock: 'min_stock',
     openMarket: 'open_market', minimumPrice: 'minimum_price', maximumPrice: 'maximum_price', status: 'status',
   };
-  const updates = Object.entries(parsed.data).map(([key, value]) => `${fields[key]} = ?`);
-  const values = Object.entries(parsed.data).map(([key, value]) => {
+  const updates = Object.entries(parsed.data)
+    .filter(([key]) => key !== 'image' && key !== 'images')
+    .map(([key]) => `${fields[key]} = ?`);
+  const values = Object.entries(parsed.data)
+    .filter(([key]) => key !== 'image' && key !== 'images')
+    .map(([key, value]) => {
     if (['sellingPrice', 'costPrice', 'minimumPrice', 'maximumPrice'].includes(key)) return toCents(value);
     if (key === 'openMarket') return value ? 1 : 0;
     return value;
   });
+  if (parsed.data.image !== undefined || parsed.data.images !== undefined) {
+    const images = normalizeProductImages(parsed.data.image, parsed.data.images);
+    updates.push('image = ?', 'images_json = ?');
+    values.push(images[0] || '', JSON.stringify(images));
+  }
   db.prepare(`UPDATE products SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND business_id = ?`)
     .run(...values, product.id, businessId);
   recordAudit({ businessId, actorId: req.user.id, action: 'product.updated', details: { productId: product.id, fields: Object.keys(parsed.data) } });
   const updated = db.prepare('SELECT * FROM products WHERE id = ?').get(product.id);
   return res.json({
-    ...updated,
+    ...serializeProductImages(updated),
     selling_price: formatMoney(updated.selling_price),
     cost_price: formatMoney(updated.cost_price),
     minimum_price: formatMoney(updated.minimum_price),
@@ -8004,8 +8119,10 @@ app.post('/api/business/subscription/checkout', authRequired, async (req, res) =
   if (!parsed.success) return res.status(400).json({ code: 'INVALID_PLAN_CHECKOUT', message: 'A valid plan and billing cycle are required.' });
 
   const businessId = fromBusiness(req);
-  const current = db.prepare('SELECT plan_id FROM business_subscriptions WHERE business_id = ?').get(businessId);
-  if (current?.plan_id === parsed.data.planId) {
+  const current = db.prepare(
+    'SELECT plan_id,status FROM business_subscriptions WHERE business_id = ?'
+  ).get(businessId);
+  if (current?.plan_id === parsed.data.planId && current.status === 'active') {
     return res.status(409).json({ code: 'PLAN_ALREADY_ACTIVE', message: 'This plan is already active on your workspace.' });
   }
 
@@ -8176,7 +8293,7 @@ app.get('/api/business/subscription', authRequired, (req, res) => {
       return res.json({
         businessId,
         planId: fallbackPlan?.id || 'basic',
-        status: 'active',
+        status: 'suspended',
         updatedAt: null,
         plan: fallbackPlan ? {
           id: fallbackPlan.id,

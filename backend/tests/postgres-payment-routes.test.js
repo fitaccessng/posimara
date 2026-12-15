@@ -57,9 +57,10 @@ class PaymentFakeDatabase {
   async exec(state, sql, values) {
     const q = sql.replace(/\s+/g, ' ').trim().toLowerCase();
     const result = (rows = []) => ({ rows: rows.map((row) => ({ ...row })), rowCount: rows.length });
-    if (q.startsWith('select p.features_json,s.status from business_subscriptions')) {
+    if (q.startsWith('select p.features_json,s.status,p.price from business_subscriptions')) {
       return result([{
         status: 'active',
+        price: 5,
         features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings', 'staff', 'suppliers', 'purchases', 'stock_transfers', 'expenses', 'refunds', 'advanced_reports', 'api_keys', 'offline_sync', 'integrations'],
       }]);
     }
@@ -319,6 +320,30 @@ test('payment initiation, details, provider listing, manual confirmation and ver
     } finally {
       await new Promise((resolve, reject) => productionServer.close((error) => error ? reject(error) : resolve()));
     }
+  });
+});
+
+test('a pending mock payment can be safely switched to another enabled method', async () => {
+  const { database, app, token } = setup();
+  await withServer(app, async (baseUrl) => {
+    const card = await call(baseUrl, '/api/payments/initiate', token, {
+      orderId: 'order-1', method: 'card', provider: 'mock',
+    });
+    assert.equal(card.response.status, 201);
+
+    const transfer = await call(baseUrl, '/api/payments/initiate', token, {
+      orderId: 'order-1', method: 'transfer', provider: 'mock',
+    });
+    assert.equal(transfer.response.status, 201);
+    const payments = [...database.state.payments.values()].filter((row) => row.order_id === 'order-1');
+    assert.equal(payments.find((row) => row.reference === card.body.paymentReference).status, 'cancelled');
+    assert.equal(payments.find((row) => row.reference === transfer.body.paymentReference).status, 'pending');
+
+    const repeatedTransfer = await call(baseUrl, '/api/payments/initiate', token, {
+      orderId: 'order-1', method: 'transfer', provider: 'mock',
+    });
+    assert.equal(repeatedTransfer.response.status, 200);
+    assert.equal(repeatedTransfer.body.alreadyInitiated, true);
   });
 });
 

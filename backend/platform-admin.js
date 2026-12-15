@@ -7,7 +7,7 @@ const jwt = require('jsonwebtoken');
 const { createHmac, randomUUID } = require('node:crypto');
 const { z } = require('zod');
 const {
-  PLAN_CATALOG, PERMISSION_FEATURES, permissionFeature,
+  PERMISSION_FEATURES, permissionFeature,
 } = require('./plan-catalog');
 
 const FEATURE_CATALOG = [
@@ -92,6 +92,15 @@ function effectiveFeature(db, { feature, businessId, userId, branchId }) {
     'SELECT default_enabled FROM feature_catalog WHERE feature_key = ?'
   ).get(feature);
   if (!featureRow) return { enabled: false, limits: {} };
+  const subscription = businessId && db.prepare(
+    `SELECT p.features_json,s.status,p.price FROM business_subscriptions s
+     JOIN plan_catalog p ON p.id=s.plan_id
+     WHERE s.business_id=?`
+  ).get(businessId);
+  if (!subscription || subscription.status !== 'active'
+    || !Number.isFinite(Number(subscription.price)) || Number(subscription.price) <= 0) {
+    return { enabled: false, limits: {}, source: 'subscription' };
+  }
   const scopes = [];
   if (branchId) scopes.push(['branch', branchId, 0]);
   if (userId) scopes.push(['user', userId, 1]);
@@ -106,20 +115,12 @@ function effectiveFeature(db, { feature, businessId, userId, branchId }) {
      ORDER BY CASE scope_type WHEN 'branch' THEN 0 WHEN 'user' THEN 1 ELSE 2 END LIMIT 1`
   ).get(feature, ...values);
   if (!override) {
-    const subscription = businessId && db.prepare(
-      `SELECT p.features_json,s.status FROM business_subscriptions s
-       JOIN plan_catalog p ON p.id=s.plan_id
-       WHERE s.business_id=?`
-    ).get(businessId);
-    if (subscription) {
-      if (subscription.status !== 'active') return { enabled: false, limits: {}, source: 'subscription' };
-      let planFeatures = [];
-      try { planFeatures = JSON.parse(subscription.features_json || '[]'); } catch { /* use catalog fallback */ }
-      if (Array.isArray(planFeatures)) {
-        return { enabled: planFeatures.includes(feature), limits: {}, source: 'plan' };
-      }
+    let planFeatures = [];
+    try { planFeatures = JSON.parse(subscription.features_json || '[]'); } catch { /* fail closed below */ }
+    if (Array.isArray(planFeatures)) {
+      return { enabled: planFeatures.includes(feature), limits: {}, source: 'plan' };
     }
-    return { enabled: PLAN_CATALOG[0].features.includes(feature), limits: {}, source: 'default' };
+    return { enabled: false, limits: {}, source: 'subscription' };
   }
   let limits = {};
   try {
@@ -149,8 +150,10 @@ function enforceFeature(db, permission) {
     const entitlement = effectiveFeature(db, { feature, businessId, userId, branchId });
     if (!entitlement.enabled) {
       return res.status(403).json({
-        message: `This feature requires a plan that includes ${feature}.`,
-        code: 'FEATURE_DISABLED',
+        message: entitlement.source === 'subscription'
+          ? 'An active paid plan is required to use business features.'
+          : `This feature requires a plan that includes ${feature}.`,
+        code: entitlement.source === 'subscription' ? 'SUBSCRIPTION_REQUIRED' : 'FEATURE_DISABLED',
         feature,
       });
     }

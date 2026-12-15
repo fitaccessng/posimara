@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
 const { createPostgresApp } = require('../postgres-app');
 
 function initialState() {
@@ -11,6 +12,9 @@ function initialState() {
     branches: new Map(),
     staff: new Map(),
     bachs: new Map(),
+    subscription: null,
+    purchases: new Map(),
+    webhookEvents: new Map(),
     audit: [],
   };
 }
@@ -33,8 +37,23 @@ class FakeApplicationDatabase {
 
   async execute(state, sql, values) {
     const normalized = sql.replace(/\s+/g, ' ').trim().toLowerCase();
-    if (normalized.startsWith('select p.features_json,s.status from business_subscriptions')) {
-      return { rows: [{ status: 'active', features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }], rowCount: 1 };
+    if (normalized.startsWith('select p.features_json,s.status,p.price from business_subscriptions')) {
+      return {
+        rows: state.subscription ? [{
+          ...state.subscription,
+          features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
+        }] : [],
+        rowCount: state.subscription ? 1 : 0,
+      };
+    }
+    if (normalized.startsWith('select plan_id,status from business_subscriptions')) {
+      return {
+        rows: state.subscription ? [{
+          plan_id: state.subscription.plan_id || 'basic',
+          status: state.subscription.status,
+        }] : [],
+        rowCount: state.subscription ? 1 : 0,
+      };
     }
     if (normalized.startsWith('select id from users where lower(email)')) {
       const email = String(values[0]).toLowerCase();
@@ -50,6 +69,74 @@ class FakeApplicationDatabase {
       const account = state.bachs.get(values[0]);
       return { rows: account ? [{ ...account }] : [], rowCount: account ? 1 : 0 };
     }
+    if (normalized.startsWith('select account_id,onboarding_status from bachs_business_accounts')) {
+      const account = state.bachs.get(values[0]);
+      return { rows: account ? [{ ...account }] : [], rowCount: account ? 1 : 0 };
+    }
+    if (normalized.startsWith('select business_id,capabilities_json from bachs_business_accounts where account_id=$1')) {
+      const account = [...state.bachs.values()].find((row) => row.account_id === values[0]);
+      return { rows: account ? [{ ...account }] : [], rowCount: account ? 1 : 0 };
+    }
+    if (normalized.startsWith('select payload_hash from bachs_webhook_events')) {
+      const event = state.webhookEvents.get(values[0]);
+      return { rows: event ? [{ payload_hash: event.payload_hash }] : [], rowCount: event ? 1 : 0 };
+    }
+    if (normalized.startsWith('select id from businesses where id=$1 for update')) {
+      return { rows: state.businesses.has(values[0]) ? [{ id: values[0] }] : [], rowCount: 1 };
+    }
+    if (normalized.startsWith('update subscription_purchases set status=\'expired\'')) {
+      return { rows: [], rowCount: 0 };
+    }
+    if (normalized.startsWith('select * from subscription_purchases where business_id=$1')) {
+      const purchase = [...state.purchases.values()].find((row) => row.business_id === values[0] && row.status === 'pending');
+      return { rows: purchase ? [{ ...purchase }] : [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('select id,business_id,plan_id,amount,currency,status from subscription_purchases')) {
+      const purchase = [...state.purchases.values()].find((row) => row.checkout_id === values[0]);
+      return { rows: purchase ? [{ ...purchase }] : [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('insert into subscription_purchases')) {
+      const [id, business_id, plan_id, billing_cycle, amount, external_reference] = values;
+      const purchase = {
+        id, business_id, plan_id, billing_cycle, amount, currency: 'USD', status: 'pending',
+        provider: 'bachs', external_reference, checkout_id: null, checkout_url: null,
+        checkout_expires_at: null,
+      };
+      state.purchases.set(id, purchase);
+      return { rows: [{ ...purchase }], rowCount: 1 };
+    }
+    if (normalized.startsWith('update subscription_purchases set checkout_id=')) {
+      const purchase = state.purchases.get(values[3]);
+      if (purchase) {
+        purchase.checkout_id = values[0];
+        purchase.checkout_url = values[1];
+        purchase.checkout_expires_at = values[2];
+      }
+      return { rows: [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('update subscription_purchases set status=\'paid\'')) {
+      const purchase = state.purchases.get(values[1]);
+      if (purchase) {
+        purchase.status = 'paid';
+        purchase.external_reference = values[0];
+      }
+      return { rows: [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('insert into bachs_webhook_events')) {
+      const [event_id, payload_hash, event_type] = values;
+      state.webhookEvents.set(event_id, { event_id, payload_hash, event_type });
+      return { rows: [], rowCount: 1 };
+    }
+    if (normalized.startsWith('update bachs_business_accounts set onboarding_status=')) {
+      const account = state.bachs.get(values[1]);
+      if (account && account.account_id === values[2]) account.onboarding_status = values[0];
+      return { rows: [], rowCount: account ? 1 : 0 };
+    }
+    if (normalized.startsWith('update bachs_business_accounts set capabilities_json=')) {
+      const account = state.bachs.get(values[1]);
+      if (account && account.account_id === values[2]) account.capabilities_json = values[0];
+      return { rows: [], rowCount: account ? 1 : 0 };
+    }
     if (normalized === 'select * from users where id = $1') {
       const user = state.users.get(values[0]);
       return { rows: user ? [{ ...user }] : [], rowCount: user ? 1 : 0 };
@@ -61,7 +148,7 @@ class FakeApplicationDatabase {
     if (normalized.startsWith('select s.business_id as "businessid",s.plan_id as "planid"')) {
       return {
         rows: [{
-          businessId: values[0], planId: 'basic', status: 'active',
+          businessId: values[0], planId: 'basic', status: state.subscription?.status || 'suspended',
           planName: 'Basic', price: 5, currency: 'USD', billing_interval: 'month',
           limits: { branches: 1, products: 500, seats: 2 },
           features: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
@@ -79,6 +166,13 @@ class FakeApplicationDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into business_subscriptions')) {
+      state.subscription = { plan_id: 'basic', status: 'suspended', assignment_source: 'signup', price: 5 };
+      return { rows: [], rowCount: 1 };
+    }
+    if (normalized.startsWith('update business_subscriptions')) {
+      state.subscription.plan_id = values[0];
+      state.subscription.status = 'active';
+      state.subscription.assignment_source = 'paid';
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into branches')) {
@@ -132,8 +226,13 @@ class FakeApplicationDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into audit_logs')) {
-      const [id, businessId, actorId, details] = values;
-      state.audit.push({ id, business_id: businessId, actor_id: actorId, action: 'business.updated', details: JSON.parse(details) });
+      const action = normalized.includes("'subscription.paid'") ? 'subscription.paid'
+        : normalized.includes("'subscription.checkout.created'") ? 'subscription.checkout.created'
+          : 'business.updated';
+      const [id, businessId, actorId, details] = values.length === 3
+        ? [values[0], values[1], null, values[2]]
+        : values;
+      state.audit.push({ id, business_id: businessId, actor_id: actorId, action, details: JSON.parse(details) });
       return { rows: [], rowCount: 1 };
     }
     throw new Error(`Unexpected SQL in fake database: ${normalized}`);
@@ -189,6 +288,9 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     assert.equal(database.state.branches.size, 1);
     assert.equal(database.state.staff.size, 1);
     assert.equal(database.state.bachs.size, 1, 'signup atomically queues one connected-account provision');
+    assert.deepEqual(database.state.subscription, {
+      plan_id: 'basic', status: 'suspended', assignment_source: 'signup', price: 5,
+    });
     const bachsAccount = [...database.state.bachs.values()][0];
     assert.equal(bachsAccount.status, 'pending');
     assert.equal(bachsAccount.idempotency_key, `bachs-account-${registration.body.user.business_id}`);
@@ -213,14 +315,28 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     const subscription = await jsonRequest(baseUrl, '/api/business/subscription', { headers: authorization });
     assert.equal(subscription.response.status, 200);
     assert.equal(subscription.body.planId, 'basic');
+    assert.equal(subscription.body.status, 'suspended');
     const offlineSync = await jsonRequest(baseUrl, '/api/offline/sync', {
       method: 'POST',
       headers: authorization,
       body: JSON.stringify({}),
     });
     assert.equal(offlineSync.response.status, 403);
-    assert.equal(offlineSync.body.code, 'FEATURE_DISABLED');
-    assert.equal(offlineSync.body.feature, 'offline_sync');
+    assert.equal(offlineSync.body.code, 'SUBSCRIPTION_REQUIRED');
+
+    const blockedBusinessProfile = await jsonRequest(baseUrl, '/api/business', { headers: authorization });
+    assert.equal(blockedBusinessProfile.response.status, 403);
+    assert.equal(blockedBusinessProfile.body.code, 'SUBSCRIPTION_REQUIRED');
+    const blockedDashboard = await jsonRequest(baseUrl, '/api/dashboard', { headers: authorization });
+    assert.equal(blockedDashboard.response.status, 403);
+    assert.equal(blockedDashboard.body.code, 'SUBSCRIPTION_REQUIRED');
+    database.state.subscription.status = 'active';
+
+    const planRestrictedOfflineSync = await jsonRequest(baseUrl, '/api/offline/sync', {
+      method: 'POST', headers: authorization, body: JSON.stringify({}),
+    });
+    assert.equal(planRestrictedOfflineSync.response.status, 403);
+    assert.equal(planRestrictedOfflineSync.body.code, 'FEATURE_DISABLED');
 
     const bachsStatus = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
     assert.equal(bachsStatus.response.status, 200);
@@ -288,4 +404,231 @@ test('PostgreSQL auth/business routes reject missing sessions and invalid payloa
     assert.equal(unknownRoute.response.status, 404);
   });
   app.locals.bachsService.stop();
+});
+
+test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlement bypasses', async () => {
+  const database = new FakeApplicationDatabase();
+  const webhookSecret = 'synthetic-bachs-webhook-secret';
+  const platformAccountId = 'acct_platform_synthetic';
+  const providerCalls = [];
+  const environment = {
+    NODE_ENV: 'test',
+    BACHS_ENV: 'sandbox',
+    BACHS_SECRET_KEY: 'sk_sandbox_synthetic',
+    BACHS_WEBHOOK_SECRET: webhookSecret,
+    BACHS_PLATFORM_ACCOUNT_ID: platformAccountId,
+    PUBLIC_APP_URL: 'https://pos.example.test',
+  };
+  const app = createPostgresApp({
+    database,
+    jwtSecret: 'synthetic-local-test-jwt-secret',
+    env: environment,
+    bachsDependencies: {
+      resolveHost: async () => [{ address: '93.184.216.34', family: 4 }],
+      transport: async (outbound) => {
+        providerCalls.push(outbound);
+        if (outbound.url.pathname === '/v1/checkout-sessions') {
+          return {
+            statusCode: 201,
+            body: {
+              checkout_id: 'chk_synthetic_plan',
+              checkout_url: 'https://checkout.bachs.io/synthetic-plan',
+              expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            },
+          };
+        }
+        if (outbound.url.pathname.endsWith('/account-links')) {
+          return { statusCode: 201, body: { url: 'https://connect.bachs.io/onboard/synthetic' } };
+        }
+        return { statusCode: 404, body: null };
+      },
+    },
+  });
+
+  async function signedRequest(baseUrl, event, signature = true) {
+    const rawBody = Buffer.from(JSON.stringify(event));
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const digest = createHmac('sha256', webhookSecret)
+      .update(timestamp).update('.').update(rawBody).digest('hex');
+    return jsonRequest(baseUrl, '/api/webhooks/bachs', {
+      method: 'POST',
+      headers: {
+        ...(signature ? { 'X-Bachs-Signature-V2': `t=${timestamp},v1=${digest}` } : {}),
+      },
+      body: rawBody,
+    });
+  }
+
+  try {
+    await withServer(app, async (baseUrl) => {
+      const registration = await jsonRequest(baseUrl, '/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          businessName: 'Synthetic Checkout Shop',
+          name: 'Synthetic Owner',
+          email: 'checkout-owner@example.test',
+          password: 'synthetic-password',
+        }),
+      });
+      assert.equal(registration.response.status, 201);
+      const authorization = { Authorization: 'Bearer ' + registration.body.token };
+      const readiness = await jsonRequest(baseUrl, '/api/business/subscription/checkout-readiness', {
+        headers: authorization,
+      });
+      assert.equal(readiness.response.status, 200, JSON.stringify(readiness.body));
+      assert.equal(readiness.body.available, true);
+      database.state.users.get(registration.body.user.id).role = 'Manager';
+      const managerCheckout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
+        method: 'POST',
+        headers: authorization,
+        body: JSON.stringify({ planId: 'pro' }),
+      });
+      assert.equal(managerCheckout.response.status, 403);
+      database.state.users.get(registration.body.user.id).role = 'Owner';
+
+      environment.BACHS_WEBHOOK_SECRET = '';
+      const missingWebhookSecret = await jsonRequest(baseUrl, '/api/business/subscription/checkout-readiness', {
+        headers: authorization,
+      });
+      assert.equal(missingWebhookSecret.body.available, false);
+      assert.ok(missingWebhookSecret.body.blockers.includes('BACHS_WEBHOOK_SECRET_NOT_CONFIGURED'));
+      environment.BACHS_WEBHOOK_SECRET = webhookSecret;
+      environment.BACHS_ENV = 'live';
+      environment.BACHS_SECRET_KEY = 'sk_live_synthetic';
+      environment.BACHS_CHECKOUT_EXPIRY_COMPATIBLE = 'true';
+      environment.BACHS_CONNECT_PLATFORM_ACTIVE = 'false';
+      const platformReadiness = await jsonRequest(baseUrl, '/api/business/subscription/checkout-readiness', {
+        headers: authorization,
+      });
+      assert.equal(platformReadiness.body.available, true, 'platform checkout does not rely on tenant Connect activation');
+      environment.BACHS_CHECKOUT_EXPIRY_COMPATIBLE = 'false';
+      const blockedLiveCheckout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
+        method: 'POST',
+        headers: authorization,
+        body: JSON.stringify({ planId: 'pro' }),
+      });
+      assert.equal(blockedLiveCheckout.response.status, 503);
+      assert.ok(blockedLiveCheckout.body.blockers.includes('BACHS_CHECKOUT_EXPIRY_NOT_CONFIRMED'));
+      assert.equal(providerCalls.length, 0, 'readiness gates prevent provider checkout creation');
+      environment.BACHS_ENV = 'sandbox';
+      environment.BACHS_SECRET_KEY = 'sk_sandbox_synthetic';
+      delete environment.BACHS_CHECKOUT_EXPIRY_COMPATIBLE;
+      delete environment.BACHS_CONNECT_PLATFORM_ACTIVE;
+
+      const checkout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
+        method: 'POST',
+        headers: authorization,
+        body: JSON.stringify({ planId: 'pro', billingCycle: 'monthly' }),
+      });
+      assert.equal(checkout.response.status, 200, JSON.stringify(checkout.body));
+      assert.equal(checkout.body.checkoutUrl, 'https://checkout.bachs.io/synthetic-plan');
+      assert.equal(providerCalls[0].url.pathname, '/v1/checkout-sessions');
+      assert.equal(providerCalls[0].headers['X-Account-Id'], undefined, 'subscription checkout uses the platform account');
+      assert.equal(providerCalls[0].body.pricing.amount, '10.00');
+      assert.equal(database.state.subscription.status, 'suspended');
+      assert.equal(database.state.purchases.get(checkout.body.purchaseId).status, 'pending');
+      const repeatedCheckout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
+        method: 'POST',
+        headers: authorization,
+        body: JSON.stringify({ planId: 'pro' }),
+      });
+      assert.equal(repeatedCheckout.response.status, 200);
+      assert.equal(repeatedCheckout.body.purchaseId, checkout.body.purchaseId);
+      assert.equal(providerCalls.length, 1, 'retries reuse the same idempotent provider checkout session');
+      const overlappingCheckout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
+        method: 'POST',
+        headers: authorization,
+        body: JSON.stringify({ planId: 'business', billingCycle: 'annual' }),
+      });
+      assert.equal(overlappingCheckout.response.status, 409);
+
+      const wrongPayment = await signedRequest(baseUrl, {
+        id: 'evt_bad_amount',
+        type: 'collection.succeeded',
+        event_source: 'all',
+        organization_id: platformAccountId,
+        data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '9.99', currency: 'USD' },
+      });
+      assert.equal(wrongPayment.response.status, 409, JSON.stringify(wrongPayment.body));
+      assert.equal(database.state.subscription.status, 'suspended');
+      const wrongAccount = await signedRequest(baseUrl, {
+        id: 'evt_wrong_platform',
+        type: 'collection.succeeded',
+        event_source: 'all',
+        organization_id: 'acct_untrusted_business',
+        data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '10.00', currency: 'USD' },
+      });
+      assert.equal(wrongAccount.response.status, 409);
+      assert.equal(database.state.subscription.status, 'suspended');
+      const paid = await signedRequest(baseUrl, {
+        id: 'evt_paid_plan',
+        type: 'collection.succeeded',
+        event_source: 'all',
+        organization_id: platformAccountId,
+        data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '10.00', currency: 'USD' },
+      });
+      assert.equal(paid.response.status, 200, JSON.stringify(paid.body));
+      assert.equal(paid.body.activated, true);
+      assert.equal(database.state.subscription.plan_id, 'pro');
+      assert.equal(database.state.subscription.status, 'active');
+      assert.equal(database.state.purchases.get(checkout.body.purchaseId).status, 'paid');
+      const duplicatePayment = await signedRequest(baseUrl, {
+        id: 'evt_paid_plan',
+        type: 'collection.succeeded',
+        event_source: 'all',
+        organization_id: platformAccountId,
+        data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '10.00', currency: 'USD' },
+      });
+      assert.equal(duplicatePayment.body.duplicate, true);
+
+      const account = database.state.bachs.get(registration.body.user.business_id);
+      account.account_id = 'acct_business_synthetic';
+      account.status = 'active';
+      const link = await jsonRequest(baseUrl, '/api/bachs/onboarding-link', {
+        method: 'POST',
+        headers: authorization,
+      });
+      assert.equal(link.response.status, 200);
+      assert.equal(link.body.url, 'https://connect.bachs.io/onboard/synthetic');
+      assert.equal(providerCalls.at(-1).headers['X-Account-Id'], undefined);
+      const refreshedLink = await jsonRequest(baseUrl, '/api/bachs/onboarding-refresh', {
+        method: 'POST',
+        headers: authorization,
+      });
+      assert.equal(refreshedLink.response.status, 200);
+
+      const invalid = await signedRequest(baseUrl, {
+        id: 'evt_untrusted_capability',
+        type: 'capability.updated',
+        account_id: account.account_id,
+        data: { capability: 'ngn_card_collection', status: 'active' },
+      }, false);
+      assert.equal(invalid.response.status, 401);
+      assert.equal(JSON.parse(account.capabilities_json).ngn_card_collection, undefined);
+      const accountUpdated = await signedRequest(baseUrl, {
+        id: 'evt_account_submitted',
+        type: 'account.updated',
+        event_source: 'connect',
+        account: account.account_id,
+        data: { outstanding: [] },
+      });
+      assert.equal(accountUpdated.response.status, 200);
+      assert.equal(database.state.bachs.get(registration.body.user.business_id).onboarding_status, 'submitted');
+      const capabilityUpdated = await signedRequest(baseUrl, {
+        id: 'evt_capability_active',
+        type: 'capability.updated',
+        event_source: 'connect',
+        account_id: account.account_id,
+        data: { capability: 'ngn_card_collection', status: 'active', requested: true },
+      });
+      assert.equal(capabilityUpdated.response.status, 200);
+      const status = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
+      assert.equal(status.response.status, 200);
+      assert.equal(status.body.merchantCapabilities.ngn_card_collection.status, 'active');
+      assert.equal(status.body.merchantCapabilities.ngn_card_collection.confirmed, true);
+      assert.equal(status.body.collectionReady, false, 'sandbox configuration is never advertised as live collection');
+    });
+  } finally {
+    app.locals.bachsService.stop();
+  }
 });

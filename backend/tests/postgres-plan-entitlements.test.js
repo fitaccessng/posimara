@@ -8,12 +8,16 @@ const {
   quotaResponse,
 } = require('../postgres-plan-entitlements');
 
-test('PostgreSQL entitlement resolver applies Basic features and returns actionable feature errors', async () => {
+test('PostgreSQL entitlement resolver requires an active paid subscription before feature checks', async () => {
   const queries = [];
+  let subscription = {
+    status: 'active', price: 5,
+    features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
+  };
   const database = {
     async query(sql, values) {
       queries.push({ sql, values });
-      return { rows: [{ status: 'active', features_json: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'] }] };
+      return { rows: subscription ? [{ ...subscription }] : [] };
     },
   };
   assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
@@ -24,6 +28,20 @@ test('PostgreSQL entitlement resolver applies Basic features and returns actiona
   });
   assert.equal(queries.length, 2);
 
+  subscription = { ...subscription, status: 'suspended' };
+  assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
+    enabled: false, source: 'subscription',
+  });
+  subscription = { ...subscription, status: 'active', price: 0 };
+  assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
+    enabled: false, source: 'subscription',
+  });
+  subscription = null;
+  assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
+    enabled: false, source: 'subscription',
+  });
+
+  subscription = { status: 'suspended', price: 5, features_json: ['orders'] };
   const response = {
     statusCode: null,
     body: null,
@@ -37,8 +55,8 @@ test('PostgreSQL entitlement resolver applies Basic features and returns actiona
   assert.equal(nextCalled, false);
   assert.equal(response.statusCode, 403);
   assert.deepEqual(response.body, {
-    message: 'This feature requires a plan that includes staff.',
-    code: 'FEATURE_DISABLED',
+    message: 'An active paid plan is required to use business features.',
+    code: 'SUBSCRIPTION_REQUIRED',
     feature: 'staff',
   });
 });
