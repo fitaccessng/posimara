@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { apiRequest, describeApiBlockers } from '../../api.js';
 import { plans } from '../../plan-catalog.js';
 import { PageStyles } from '../AnalyticsSettingsShared.jsx';
@@ -240,6 +240,7 @@ function PricingStyles() {
 }
 
 export function SubscriptionPage() {
+  const location = useLocation();
   const [subscription, setSubscription] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -248,6 +249,16 @@ export function SubscriptionPage() {
   const [checkoutReadiness, setCheckoutReadiness] = useState(null);
   const [checkoutReadinessError, setCheckoutReadinessError] = useState('');
   const [checkoutReadinessLoading, setCheckoutReadinessLoading] = useState(true);
+  const [verifiedPayment, setVerifiedPayment] = useState(null);
+  const [paymentCheckAttempt, setPaymentCheckAttempt] = useState(0);
+  const paymentParams = new URLSearchParams(location.search);
+  const payment = paymentParams.get('payment');
+  const reference = paymentParams.get('reference');
+  const paymentNotice = payment === 'cancelled'
+    ? 'cancelled'
+    : payment === 'success' && reference
+      ? verifiedPayment?.reference === reference ? verifiedPayment.status : 'checking'
+      : '';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -273,6 +284,52 @@ export function SubscriptionPage() {
       });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (payment === 'cancelled') return undefined;
+    if (payment !== 'success' || !reference) {
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    async function verifyReturnedPayment() {
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        try {
+          const purchase = await apiRequest(
+            `/api/business/subscription/purchases/${encodeURIComponent(reference)}`,
+            { signal: controller.signal, suppressFeedback: true },
+          );
+          if (!active) return;
+          if (purchase.status === 'paid') {
+            const latestSubscription = await apiRequest('/api/business/subscription', {
+              signal: controller.signal,
+              suppressFeedback: true,
+            });
+            if (!active) return;
+            setSubscription(latestSubscription);
+            setVerifiedPayment({ reference, status: 'paid' });
+            return;
+          }
+          if (purchase.status === 'expired' || purchase.status === 'cancelled') {
+            setVerifiedPayment({ reference, status: purchase.status });
+            return;
+          }
+        } catch (cause) {
+          if (!active || cause.name === 'AbortError') return;
+          setVerifiedPayment({ reference, status: 'error' });
+          return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+      if (active) setVerifiedPayment({ reference, status: 'processing' });
+    }
+    void verifyReturnedPayment();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [payment, reference, paymentCheckAttempt]);
 
   const currentPlan = useMemo(
     () => plans.find((plan) => plan.id === subscription?.planId),
@@ -381,6 +438,36 @@ export function SubscriptionPage() {
           <p className="im-status im-status-error" role="alert">
             {error}
           </p>
+        )}
+        {paymentNotice === 'checking' && (
+          <p className="im-status" role="status">Bachs has returned you to POS.IMARA. We are verifying the signed payment before activating your plan.</p>
+        )}
+        {paymentNotice === 'paid' && (
+          <p className="im-status" role="status">Payment verified. Your {subscription?.plan?.name || 'selected'} plan is now active.</p>
+        )}
+        {paymentNotice === 'processing' && (
+          <div className="im-status" role="status">
+            <p>Your payment is still being verified by Bachs. Your plan will activate automatically after the signed confirmation arrives. Please do not pay again.</p>
+            <button
+              type="button"
+              className="pricing-cycle-btn"
+              onClick={() => {
+                setVerifiedPayment({ reference, status: 'checking' });
+                setPaymentCheckAttempt((attempt) => attempt + 1);
+              }}
+            >
+              Check again
+            </button>
+          </div>
+        )}
+        {paymentNotice === 'cancelled' && (
+          <p className="im-status" role="status">Checkout was cancelled. No plan was changed, and you can choose a plan whenever you are ready.</p>
+        )}
+        {paymentNotice === 'expired' && (
+          <p className="im-status im-status-error" role="alert">This checkout has expired and no plan was activated. Choose a plan to start a new secure checkout.</p>
+        )}
+        {paymentNotice === 'error' && (
+          <p className="im-status im-status-error" role="alert">We could not confirm the payment status. Your plan will only change after Bachs sends a valid confirmation. Refresh this page or contact support before trying to pay again.</p>
         )}
         {checkoutReadinessLoading ? (
           <p className="im-note" role="status">Checking secure payment setup…</p>

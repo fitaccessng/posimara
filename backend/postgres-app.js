@@ -387,6 +387,31 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
     }
   });
 
+  app.get('/api/business/subscription/purchases/:reference', authRequired, async (req, res, next) => {
+    const reference = String(req.params.reference || '');
+    if (!/^SUB-[A-F0-9]{16}$/.test(reference)) {
+      return res.status(400).json({ code: 'INVALID_SUBSCRIPTION_REFERENCE', message: 'A valid payment reference is required.' });
+    }
+    try {
+      const result = await database.query(
+        `SELECT plan_id,status,amount,currency,billing_cycle
+         FROM subscription_purchases WHERE business_id=$1 AND external_reference=$2`,
+        [req.user.business_id, reference],
+      );
+      const purchase = result.rows[0];
+      if (!purchase) return res.status(404).json({ message: 'Plan purchase was not found.' });
+      return res.json({
+        planId: purchase.plan_id,
+        status: purchase.status,
+        amount: Number((Number(purchase.amount) / 100).toFixed(2)),
+        currency: purchase.currency,
+        billingCycle: purchase.billing_cycle,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   function subscriptionCheckoutReadiness() {
     const configuration = bachs.getConfiguration();
     const blockers = [];

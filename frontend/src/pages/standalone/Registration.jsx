@@ -16,7 +16,7 @@ export function Registration({ onAuth }) {
     setIsSubmitting(true);
     try {
       const result = await postAuth('register', form);
-      if (typeof onAuth === 'function') onAuth(result);
+      if (typeof onAuth === 'function') onAuth(result, { newSignup: true });
     } catch (requestError) {
       setError(requestError.message || 'We could not create your account. Please try again.');
     } finally {

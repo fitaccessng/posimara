@@ -134,6 +134,10 @@ test('subscription checkout charges the platform and only activates from a match
     });
     assert.equal(checkout.response.status, 200, JSON.stringify(checkout.body));
     assert.equal(checkout.body.checkoutUrl, 'https://checkout.bachs.io/platform-subscription-test');
+    const pendingPurchase = await request(server, `/api/business/subscription/purchases/${checkout.body.reference}`, { token });
+    assert.equal(pendingPurchase.response.status, 200);
+    assert.equal(pendingPurchase.body.status, 'pending');
+    assert.equal(pendingPurchase.body.planId, 'pro');
     assert.equal(checkoutCalls.length, 1);
     assert.equal(checkoutCalls[0].headers['X-Account-Id'], undefined);
     assert.equal(checkoutCalls[0].body.pricing.currency, 'USD');
@@ -191,6 +195,14 @@ test('subscription checkout charges the platform and only activates from a match
     assert.equal(
       db.prepare('SELECT plan_id FROM business_subscriptions WHERE business_id=?').get(user.business_id).plan_id,
       'pro',
+    );
+    const confirmedPurchase = await request(server, `/api/business/subscription/purchases/${checkout.body.reference}`, { token });
+    assert.equal(confirmedPurchase.response.status, 200);
+    assert.equal(confirmedPurchase.body.status, 'paid');
+    assert.equal(
+      db.prepare('SELECT external_reference FROM subscription_purchases WHERE id=?').get(checkout.body.purchaseId).external_reference,
+      checkout.body.reference,
+      'the original return reference remains available for secure payment-status checks',
     );
     const activatedProducts = await request(server, '/api/products', { token });
     assert.equal(activatedProducts.response.status, 200);

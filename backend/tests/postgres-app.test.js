@@ -95,6 +95,11 @@ class FakeApplicationDatabase {
       const purchase = [...state.purchases.values()].find((row) => row.checkout_id === values[0]);
       return { rows: purchase ? [{ ...purchase }] : [], rowCount: purchase ? 1 : 0 };
     }
+    if (normalized.startsWith('select plan_id,status,amount,currency,billing_cycle from subscription_purchases where business_id=$1')) {
+      const purchase = [...state.purchases.values()].find((row) => row.business_id === values[0]
+        && row.external_reference === values[1]);
+      return { rows: purchase ? [{ ...purchase }] : [], rowCount: purchase ? 1 : 0 };
+    }
     if (normalized.startsWith('insert into subscription_purchases')) {
       const [id, business_id, plan_id, billing_cycle, amount, external_reference] = values;
       const purchase = {
@@ -115,10 +120,9 @@ class FakeApplicationDatabase {
       return { rows: [], rowCount: purchase ? 1 : 0 };
     }
     if (normalized.startsWith('update subscription_purchases set status=\'paid\'')) {
-      const purchase = state.purchases.get(values[1]);
+      const purchase = state.purchases.get(values[0]);
       if (purchase) {
         purchase.status = 'paid';
-        purchase.external_reference = values[0];
       }
       return { rows: [], rowCount: purchase ? 1 : 0 };
     }
@@ -522,6 +526,13 @@ test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlemen
       });
       assert.equal(checkout.response.status, 200, JSON.stringify(checkout.body));
       assert.equal(checkout.body.checkoutUrl, 'https://checkout.bachs.io/synthetic-plan');
+      const pendingPurchase = await jsonRequest(
+        baseUrl,
+        `/api/business/subscription/purchases/${checkout.body.reference}`,
+        { headers: authorization },
+      );
+      assert.equal(pendingPurchase.response.status, 200);
+      assert.equal(pendingPurchase.body.status, 'pending');
       assert.equal(providerCalls[0].url.pathname, '/v1/checkout-sessions');
       assert.equal(providerCalls[0].headers['X-Account-Id'], undefined, 'subscription checkout uses the platform account');
       assert.equal(providerCalls[0].body.pricing.amount, '10.00');
@@ -572,6 +583,14 @@ test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlemen
       assert.equal(database.state.subscription.plan_id, 'pro');
       assert.equal(database.state.subscription.status, 'active');
       assert.equal(database.state.purchases.get(checkout.body.purchaseId).status, 'paid');
+      const confirmedPurchase = await jsonRequest(
+        baseUrl,
+        `/api/business/subscription/purchases/${checkout.body.reference}`,
+        { headers: authorization },
+      );
+      assert.equal(confirmedPurchase.response.status, 200);
+      assert.equal(confirmedPurchase.body.status, 'paid');
+      assert.equal(database.state.purchases.get(checkout.body.purchaseId).external_reference, checkout.body.reference);
       const duplicatePayment = await signedRequest(baseUrl, {
         id: 'evt_paid_plan',
         type: 'collection.succeeded',

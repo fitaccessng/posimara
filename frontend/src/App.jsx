@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { SignedInBoundary, SignedOutBoundary } from './pages/AuthBoundary.jsx';
 import PageSkeleton from './pages/PageSkeleton.jsx';
 import { SessionProvider } from './SessionContext.jsx';
@@ -14,6 +14,7 @@ const Pricing = page(() => import('./pages/standalone/Pricing.jsx'));
 const Contact = page(() => import('./pages/standalone/Contact.jsx'));
 const Login = page(() => import('./pages/standalone/Login.jsx'));
 const Registration = page(() => import('./pages/standalone/Registration.jsx'));
+const SignupWelcome = page(() => import('./pages/standalone/SignupWelcome.jsx'));
 const EmailVerification = page(() => import('./pages/standalone/EmailVerification.jsx'));
 const ForgotPassword = page(() => import('./pages/standalone/ForgotPassword.jsx'));
 const ResetPassword = page(() => import('./pages/standalone/ResetPassword.jsx'));
@@ -118,7 +119,14 @@ const PlatformAdminApp = page(() => import('./admin/AdminApp.jsx'));
 
 function AppRoutes() {
   const { signIn } = useSession();
-  const handleAuth = (payload) => signIn(payload);
+  const navigate = useNavigate();
+  const handleAuth = (payload, options = {}) => {
+    signIn(payload);
+    navigate(options.newSignup ? '/welcome' : '/dashboard', {
+      replace: true,
+      ...(options.newSignup ? { state: { newSignup: true } } : {}),
+    });
+  };
 
   return (
     <Suspense fallback={<PageSkeleton />}>
@@ -129,6 +137,7 @@ function AppRoutes() {
         <Route path="/login" element={<Login onAuth={handleAuth} />} />
         <Route path="/register" element={<Registration onAuth={handleAuth} />} />
       </Route>
+      <Route path="/welcome" element={<SignupWelcome />} />
       <Route path="/about" element={<About />} />
       <Route path="/pricing" element={<Pricing />} />
       <Route path="/contact" element={<Contact />} />

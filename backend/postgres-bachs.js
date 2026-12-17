@@ -619,9 +619,9 @@ function createPostgresBachsService({ database, env = process.env, dependencies 
             return { duplicate: true };
           }
           await tx.query(
-            `UPDATE subscription_purchases SET status='paid',external_reference=$1,updated_at=CURRENT_TIMESTAMP
-             WHERE id=$2 AND status='pending'`,
-            [checkoutId, purchase.id],
+            `UPDATE subscription_purchases SET status='paid',updated_at=CURRENT_TIMESTAMP
+             WHERE id=$1 AND status='pending'`,
+            [purchase.id],
           );
           await tx.query(
             `UPDATE business_subscriptions

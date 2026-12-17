@@ -5822,9 +5822,9 @@ function processBachsWebhook(req, res) {
         }
         db.prepare(`
           UPDATE subscription_purchases
-          SET status='paid', external_reference=?, updated_at=CURRENT_TIMESTAMP
+          SET status='paid', updated_at=CURRENT_TIMESTAMP
           WHERE id=? AND status='pending'
-        `).run(dataCheckoutId, subscriptionPurchase.id);
+        `).run(subscriptionPurchase.id);
         db.prepare(`
           UPDATE business_subscriptions
           SET plan_id=?, status='active', assignment_source='paid', assigned_by=NULL, updated_at=CURRENT_TIMESTAMP
@@ -8331,6 +8331,25 @@ app.get('/api/business/subscription', authRequired, (req, res) => {
     console.error('Subscription lookup failed:', error?.message || error);
     return res.status(500).json({ message: 'Subscription details could not be loaded.' });
   }
+});
+
+app.get('/api/business/subscription/purchases/:reference', authRequired, (req, res) => {
+  const reference = String(req.params.reference || '');
+  if (!/^SUB-[A-F0-9]{16}$/.test(reference)) {
+    return res.status(400).json({ code: 'INVALID_SUBSCRIPTION_REFERENCE', message: 'A valid payment reference is required.' });
+  }
+  const purchase = db.prepare(`
+    SELECT plan_id,status,amount,currency,billing_cycle
+    FROM subscription_purchases WHERE business_id=? AND external_reference=?
+  `).get(fromBusiness(req), reference);
+  if (!purchase) return res.status(404).json({ message: 'Plan purchase was not found.' });
+  return res.json({
+    planId: purchase.plan_id,
+    status: purchase.status,
+    amount: formatMoney(purchase.amount),
+    currency: purchase.currency,
+    billingCycle: purchase.billing_cycle,
+  });
 });
 
 app.patch('/api/business', authRequired, requirePermission('settings.manage'), (req, res) => {

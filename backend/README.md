@@ -5,14 +5,14 @@ scoped to the authenticated user's business and require `settings.manage`.
 
 ## Plans and entitlements
 
-The manually assigned monthly plans are Basic ($5: 1 branch, 500 active products,
-2 active seats), Pro ($10: 3 branches, 2,000 products, 10 seats), and Business
-($20: 10 branches, 10,000 products, 50 seats). New and migrated businesses use
-Basic. Recurring billing and automated payment/renewal handling are not integrated.
-Platform-admin plan assignment is available only in the SQLite app; PostgreSQL has
-no platform-admin authentication/API and exposes no tenant-side assignment path.
-Tenant endpoints enforce plan features and creation/reactivation quotas. See
-`PLATFORM_ADMIN.md` for the feature matrix and authenticated admin API.
+Basic ($5: 1 branch, 500 active products, 2 active seats), Pro ($10: 3 branches,
+2,000 products, 10 active seats), and Business ($20: 10 branches, 10,000 active
+products, 50 active seats) are available through Bachs hosted plan checkout. New
+accounts start with a suspended Basic record and cannot use plan-gated workspace
+features until a signed, amount-matched Bachs webhook confirms payment. Plan
+checkout is a one-time charge; automatic recurring billing and renewal handling
+are not integrated. Tenant endpoints enforce plan features and creation/reactivation
+quotas.
 
 ## Product variations
 
@@ -407,14 +407,12 @@ business-scoped provisioning job. A background worker retries with capped
 backoff and stable business-specific `Idempotency-Key`; an owner can inspect
 status and queue a retry:
 
-The PostgreSQL API now writes the same durable, business-scoped queue row in
-the signup transaction and runs the retrying worker when the PostgreSQL server
-starts. Its owner-only `GET /api/bachs/account`,
-`POST /api/payments/bachs/provisioning/retry`, and onboarding-link routes cover
-account setup only. PostgreSQL does not yet process signed Bachs webhooks, so
-onboarding/capability confirmation, live collection readiness, and payout
-operations are not available there. The asynchronous account-create response
-never enables collection by itself.
+The PostgreSQL API writes the durable, business-scoped queue row in the signup
+transaction and runs the retrying worker when the PostgreSQL server starts. Its
+owner-only Bachs account routes cover account setup. Signed Bachs webhooks update
+connected-account onboarding/capability state and activate plan purchases only
+after payment amount and currency match the stored purchase. A hosted-checkout
+redirect by itself never enables a plan or collection.
 
 The Bachs API key needs `connected_accounts:write` for provisioning, plus
 `balance:read`, `payments:read`, `payouts:read`, and `payouts:write` for the
