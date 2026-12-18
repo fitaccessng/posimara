@@ -656,7 +656,7 @@ function httpsRequest(url, headers, pinnedAddress, { method = 'GET', body = null
         const text = Buffer.concat(chunks).toString('utf8');
         let responseBody = null;
         try { responseBody = text ? JSON.parse(text) : null; } catch { responseBody = null; }
-        resolve({ statusCode: response.statusCode || 0, body: responseBody });
+        resolve({ statusCode: response.statusCode || 0, body: responseBody, headers: response.headers });
       });
       response.on('error', () => reject(new Error('Integration request failed.')));
     });
@@ -766,9 +766,17 @@ async function bachsRequest(configuration, method, pathname, body = null, { acco
     : await httpsRequest(url, headers, pinnedAddress, { method, body });
   const statusCode = Number(response?.statusCode);
   if (!Number.isInteger(statusCode) || statusCode < 200 || statusCode >= 300) {
+    const rawProviderCode = typeof response?.body?.error_code === 'string'
+      ? response.body.error_code.trim().toUpperCase()
+      : '';
+    const rawRequestId = response?.headers?.['x-request-id'] || response?.headers?.['X-Request-Id'];
     throw Object.assign(new Error('Bachs rejected the request.'), {
       code: 'BACHS_PROVIDER_REJECTED',
       statusCode: Number.isInteger(statusCode) ? statusCode : null,
+      providerErrorCode: /^[A-Z0-9_]{1,32}$/.test(rawProviderCode) ? rawProviderCode : null,
+      requestId: typeof rawRequestId === 'string' && /^[A-Za-z0-9._:-]{1,100}$/.test(rawRequestId)
+        ? rawRequestId
+        : null,
     });
   }
   return response.body || null;
@@ -786,7 +794,10 @@ function sanitizeBachsError(error) {
     && Number.isInteger(error.statusCode)
     && error.statusCode >= 400
     && error.statusCode <= 599) {
-    return `BACHS_PROVIDER_REJECTED_${error.statusCode}`;
+    const providerCode = /^[A-Z0-9_]{1,32}$/.test(error.providerErrorCode || '')
+      ? `_${error.providerErrorCode}`
+      : '';
+    return `BACHS_PROVIDER_REJECTED_${error.statusCode}${providerCode}`;
   }
   return /^[A-Z0-9_]{1,60}$/.test(error?.code || '') ? error.code : 'BACHS_REQUEST_FAILED';
 }
@@ -8263,7 +8274,11 @@ app.post('/api/business/subscription/checkout', authRequired, async (req, res) =
       status: 'pending',
     });
   } catch (error) {
-    return res.status(502).json({ code: sanitizeBachsError(error), message: 'Bachs checkout could not be created. No payment was taken.' });
+    return res.status(502).json({
+      code: sanitizeBachsError(error),
+      message: 'Bachs checkout could not be created. No payment was taken.',
+      ...(error?.requestId ? { requestId: error.requestId } : {}),
+    });
   }
 });
 

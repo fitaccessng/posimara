@@ -9,6 +9,7 @@ const databasePath = path.join(os.tmpdir(), `posimara-subscription-${process.pid
 const webhookSecret = 'test-subscription-webhook-secret';
 const platformAccountId = 'acct_posimara_platform_test';
 const checkoutCalls = [];
+let checkoutFailure = null;
 
 process.env.NODE_ENV = 'test';
 process.env.DATABASE_PATH = databasePath;
@@ -26,6 +27,15 @@ configureBachsDependencies({
   transport: async (outbound) => {
     if (outbound.url.pathname !== '/v1/checkout-sessions') return { statusCode: 404, body: null };
     checkoutCalls.push(outbound);
+    if (checkoutFailure) {
+      const failure = checkoutFailure;
+      checkoutFailure = null;
+      return {
+        statusCode: failure.statusCode,
+        body: failure.body,
+        headers: { 'x-request-id': failure.requestId },
+      };
+    }
     return {
       statusCode: 201,
       body: {
@@ -214,6 +224,22 @@ test('subscription checkout charges the platform and only activates from a match
     const duplicateEvent = await sendSignedEvent(server, event);
     assert.equal(duplicateEvent.response.status, 200);
     assert.equal(duplicateEvent.body.duplicate, true);
+
+    checkoutFailure = {
+      statusCode: 422,
+      body: { error_code: 'BASE_CURRENCY_NOT_ENABLED', detail: 'private provider detail' },
+      requestId: 'bachs-request-test-123',
+    };
+    const rejectedCheckout = await request(server, '/api/business/subscription/checkout', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ planId: 'business' }),
+    });
+    assert.equal(rejectedCheckout.response.status, 502);
+    assert.equal(rejectedCheckout.body.code, 'BACHS_PROVIDER_REJECTED_422_BASE_CURRENCY_NOT_ENABLED');
+    assert.equal(rejectedCheckout.body.requestId, 'bachs-request-test-123');
+    assert.equal(rejectedCheckout.body.message, 'Bachs checkout could not be created. No payment was taken.');
+    assert.equal(JSON.stringify(rejectedCheckout.body).includes('private provider detail'), false);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
   }

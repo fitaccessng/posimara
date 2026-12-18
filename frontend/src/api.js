@@ -92,7 +92,11 @@ export async function apiRequest(path, options = {}) {
       ? 'Bachs checkout is not configured. Contact the system administrator.'
       : `Request failed (${response.status})`;
     const message = payload?.message || defaultMessage;
-    const error = new Error(setupDetails ? `${message} ${setupDetails}` : message);
+    const isPlanCheckout = apiPath === '/api/business/subscription/checkout';
+    const supportDetails = isPlanCheckout && payload?.code?.startsWith('BACHS_PROVIDER_REJECTED_')
+      ? ` Support code: ${payload.code}${payload.requestId ? ` (request ${payload.requestId})` : ''}.`
+      : '';
+    const error = new Error(`${message}${setupDetails ? ` ${setupDetails}` : ''}${supportDetails}`);
     error.status = response.status;
     error.code = payload?.code;
     error.payload = payload;
