@@ -8,7 +8,7 @@ const {
   quotaResponse,
 } = require('../postgres-plan-entitlements');
 
-test('PostgreSQL entitlement resolver requires an active paid subscription before feature checks', async () => {
+test('PostgreSQL entitlement resolver requires an active subscription before feature checks', async () => {
   const queries = [];
   let subscription = {
     status: 'active', price: 5,
@@ -34,7 +34,10 @@ test('PostgreSQL entitlement resolver requires an active paid subscription befor
   });
   subscription = { ...subscription, status: 'active', price: 0 };
   assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
-    enabled: false, source: 'subscription',
+    enabled: true, source: 'plan',
+  });
+  assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'staff'), {
+    enabled: false, source: 'plan',
   });
   subscription = null;
   assert.deepEqual(await resolvePostgresEntitlement(database, 'tenant-1', 'orders'), {
@@ -55,7 +58,7 @@ test('PostgreSQL entitlement resolver requires an active paid subscription befor
   assert.equal(nextCalled, false);
   assert.equal(response.statusCode, 403);
   assert.deepEqual(response.body, {
-    message: 'An active paid plan is required to use business features.',
+    message: 'An active plan is required to use business features.',
     code: 'SUBSCRIPTION_REQUIRED',
     feature: 'staff',
   });

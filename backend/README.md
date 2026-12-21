@@ -5,14 +5,13 @@ scoped to the authenticated user's business and require `settings.manage`.
 
 ## Plans and entitlements
 
+Free (1 branch, 100 active products, 2 active seats) is the active default tier.
 Basic ($5: 1 branch, 500 active products, 2 active seats), Pro ($10: 3 branches,
 2,000 products, 10 active seats), and Business ($20: 10 branches, 10,000 active
-products, 50 active seats) are available through Bachs hosted plan checkout. New
-accounts start with a suspended Basic record and cannot use plan-gated workspace
-features until a signed, amount-matched Bachs webhook confirms payment. Plan
-checkout is a one-time charge; automatic recurring billing and renewal handling
-are not integrated. Tenant endpoints enforce plan features and creation/reactivation
-quotas.
+products, 50 active seats) are available as one-time Bachs hosted checkouts. Paid
+plans activate only after a signed, amount-matched Bachs webhook confirms payment.
+Automatic recurring billing and renewal handling are not integrated. Tenant
+endpoints enforce plan features and creation/reactivation quotas.
 
 ## Product variations
 

@@ -157,8 +157,9 @@ test('platform-admin authentication is separate, scoped directories paginate, an
     const basicPlans = await request(server, '/api/platform-admin/plans', {
       headers: { Authorization: `Bearer ${platformToken}` },
     });
-    assert.deepEqual(basicPlans.body.items.map((plan) => plan.id), ['basic', 'pro', 'business']);
+    assert.deepEqual(basicPlans.body.items.map((plan) => plan.id), ['free', 'basic', 'pro', 'business']);
     assert.deepEqual(basicPlans.body.items.map((plan) => plan.limits), [
+      { branches: 1, products: 100, seats: 2 },
       { branches: 1, products: 500, seats: 2 },
       { branches: 3, products: 2000, seats: 10 },
       { branches: 10, products: 10000, seats: 50 },
@@ -269,7 +270,7 @@ test('platform-admin authentication is separate, scoped directories paginate, an
     const invalidAssignment = await request(server, `/api/platform-admin/subscriptions/${businessA}`, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${platformToken}` },
-      body: JSON.stringify({ planId: 'free' }),
+      body: JSON.stringify({ planId: 'not-a-plan' }),
     });
     assert.equal(invalidAssignment.response.status, 400);
     assert.equal(invalidAssignment.body.code, 'INVALID_PLAN');

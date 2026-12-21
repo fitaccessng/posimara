@@ -230,7 +230,7 @@ function PaidPlanBoundary({ userId, children }) {
     const controller = new AbortController();
     apiRequest('/api/business/subscription', { signal: controller.signal })
       .then((subscription) => {
-        const active = subscription.status === 'active' && Number(subscription.plan?.price) > 0;
+        const active = subscription.status === 'active';
         setAccess({ userId, loading: false, active, error: '' });
       })
       .catch((cause) => {

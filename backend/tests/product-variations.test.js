@@ -36,7 +36,7 @@ async function register(server, suffix) {
   });
   assert.equal(result.response.status, 201);
   db.prepare(
-    "UPDATE business_subscriptions SET status='active',assignment_source='paid' WHERE business_id=?"
+    "UPDATE business_subscriptions SET plan_id='basic',status='active',assignment_source='paid' WHERE business_id=?"
   ).run(result.body.user.business_id);
   return result.body;
 }

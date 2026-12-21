@@ -296,7 +296,7 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
         );
         await tx.query(
           `INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source)
-           VALUES ($1,'basic','suspended','signup')`,
+           VALUES ($1,'free','active','signup')`,
           [businessId],
         );
         await tx.query(
@@ -407,6 +407,53 @@ function createPostgresApp({ database, jwtSecret, env = process.env, bachsServic
         currency: purchase.currency,
         billingCycle: purchase.billing_cycle,
       });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/business/subscription/free-tier', authRequired, async (req, res, next) => {
+    if (req.user.role !== 'Owner') {
+      return res.status(403).json({ code: 'OWNER_REQUIRED', message: 'Only the business owner can change the workspace plan.' });
+    }
+    const businessId = req.user.business_id;
+    try {
+      const result = await database.transaction(async (tx) => {
+        await tx.query('SELECT id FROM businesses WHERE id=$1 FOR UPDATE', [businessId]);
+        const now = Math.floor(Date.now() / 1000);
+        await tx.query(
+          `UPDATE subscription_purchases SET status='expired',updated_at=CURRENT_TIMESTAMP
+           WHERE business_id=$1 AND status='pending' AND checkout_expires_at IS NOT NULL
+             AND checkout_expires_at<=$2`,
+          [businessId, now],
+        );
+        const pending = await tx.query(
+          "SELECT id FROM subscription_purchases WHERE business_id=$1 AND status='pending' LIMIT 1 FOR UPDATE",
+          [businessId],
+        );
+        if (pending.rows[0]) return { pending: true };
+        const updated = await tx.query(
+          `UPDATE business_subscriptions
+           SET plan_id='free',status='active',assignment_source='free',assigned_by=NULL,updated_at=CURRENT_TIMESTAMP
+           WHERE business_id=$1 RETURNING business_id`,
+          [businessId],
+        );
+        if (!updated.rows[0]) return { missing: true };
+        await tx.query(
+          `INSERT INTO audit_logs (id,business_id,actor_id,action,details)
+           VALUES ($1,$2,$3,'subscription.free_tier.activated',$4::jsonb)`,
+          [randomUUID(), businessId, req.user.id, JSON.stringify({ planId: 'free' })],
+        );
+        return { changed: true };
+      });
+      if (result.pending) {
+        return res.status(409).json({
+          code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+          message: 'A plan payment is still pending. Complete it or wait for the hosted checkout to expire before switching plans.',
+        });
+      }
+      if (result.missing) return res.status(404).json({ message: 'Subscription not found.' });
+      return res.json({ planId: 'free', status: 'active' });
     } catch (error) {
       return next(error);
     }

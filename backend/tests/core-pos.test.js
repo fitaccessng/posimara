@@ -57,7 +57,8 @@ test('core POS flow keeps stock and order state consistent', async () => {
       headers: { Authorization: `Bearer ${registrationResult.body.token}` },
     });
     assert.equal(subscriptionResult.response.status, 200, 'subscription lookup should use the SQLite interval column');
-    assert.equal(subscriptionResult.body.planId, 'basic');
+    assert.equal(subscriptionResult.body.planId, 'free');
+    assert.equal(subscriptionResult.body.status, 'active');
     assert.equal(subscriptionResult.body.plan.interval, 'month');
 
     const checkoutReadiness = await request(server, '/api/business/subscription/checkout-readiness', {

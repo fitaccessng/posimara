@@ -866,6 +866,34 @@ const APPLICATION_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 14,
+    name: 'free-plan-and-active-signup-tier',
+    async up(tx) {
+      const freePlan = PLAN_CATALOG.find((plan) => plan.id === 'free');
+      await tx.query(
+        `INSERT INTO plan_catalog (id,name,price,currency,billing_interval,limits_json,features_json)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb)
+         ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,price=EXCLUDED.price,
+           currency=EXCLUDED.currency,billing_interval=EXCLUDED.billing_interval,
+           limits_json=EXCLUDED.limits_json,features_json=EXCLUDED.features_json,
+           updated_at=CURRENT_TIMESTAMP`,
+        [
+          freePlan.id, freePlan.name, freePlan.price, freePlan.currency, freePlan.interval,
+          JSON.stringify(freePlan.limits), JSON.stringify(freePlan.features),
+        ],
+      );
+      await tx.query(`
+        UPDATE business_subscriptions s
+        SET plan_id='free',status='active',updated_at=CURRENT_TIMESTAMP
+        WHERE s.assignment_source='signup' AND s.plan_id='basic'
+          AND NOT EXISTS (
+            SELECT 1 FROM subscription_purchases p
+            WHERE p.business_id=s.business_id AND p.status IN ('pending','paid')
+          )
+      `);
+    },
+  },
 ];
 
 module.exports = { APPLICATION_MIGRATIONS };

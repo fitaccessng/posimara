@@ -2,6 +2,18 @@
 
 const PLAN_CATALOG = [
   {
+    id: 'free',
+    name: 'Free',
+    price: 0,
+    currency: 'USD',
+    interval: 'month',
+    limits: { branches: 1, products: 100, seats: 2 },
+    features: [
+      'orders', 'products', 'inventory', 'customers', 'payments', 'reports',
+      'branches', 'settings',
+    ],
+  },
+  {
     id: 'basic',
     name: 'Basic',
     price: 5,

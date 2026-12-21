@@ -98,7 +98,7 @@ function effectiveFeature(db, { feature, businessId, userId, branchId }) {
      WHERE s.business_id=?`
   ).get(businessId);
   if (!subscription || subscription.status !== 'active'
-    || !Number.isFinite(Number(subscription.price)) || Number(subscription.price) <= 0) {
+    || !Number.isFinite(Number(subscription.price))) {
     return { enabled: false, limits: {}, source: 'subscription' };
   }
   const scopes = [];
@@ -151,7 +151,7 @@ function enforceFeature(db, permission) {
     if (!entitlement.enabled) {
       return res.status(403).json({
         message: entitlement.source === 'subscription'
-          ? 'An active paid plan is required to use business features.'
+          ? 'An active plan is required to use business features.'
           : `This feature requires a plan that includes ${feature}.`,
         code: entitlement.source === 'subscription' ? 'SUBSCRIPTION_REQUIRED' : 'FEATURE_DISABLED',
         feature,

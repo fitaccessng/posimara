@@ -41,7 +41,9 @@ class FakeApplicationDatabase {
       return {
         rows: state.subscription ? [{
           ...state.subscription,
-          features_json: ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
+          features_json: state.subscription.plan_id === 'free'
+            ? ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings']
+            : ['staff', 'orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
         }] : [],
         rowCount: state.subscription ? 1 : 0,
       };
@@ -49,7 +51,7 @@ class FakeApplicationDatabase {
     if (normalized.startsWith('select plan_id,status from business_subscriptions')) {
       return {
         rows: state.subscription ? [{
-          plan_id: state.subscription.plan_id || 'basic',
+          plan_id: state.subscription.plan_id || 'free',
           status: state.subscription.status,
         }] : [],
         rowCount: state.subscription ? 1 : 0,
@@ -90,6 +92,14 @@ class FakeApplicationDatabase {
     if (normalized.startsWith('select * from subscription_purchases where business_id=$1')) {
       const purchase = [...state.purchases.values()].find((row) => row.business_id === values[0] && row.status === 'pending');
       return { rows: purchase ? [{ ...purchase }] : [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('select id from subscription_purchases where business_id=$1')) {
+      const purchase = [...state.purchases.values()].find((row) => row.business_id === values[0] && row.status === 'pending');
+      return { rows: purchase ? [{ id: purchase.id }] : [], rowCount: purchase ? 1 : 0 };
+    }
+    if (normalized.startsWith('select id from subscription_purchases where business_id=$1')) {
+      const purchase = [...state.purchases.values()].find((row) => row.business_id === values[0] && row.status === 'pending');
+      return { rows: purchase ? [{ id: purchase.id }] : [], rowCount: purchase ? 1 : 0 };
     }
     if (normalized.startsWith('select id,business_id,plan_id,amount,currency,status from subscription_purchases')) {
       const purchase = [...state.purchases.values()].find((row) => row.checkout_id === values[0]);
@@ -150,11 +160,13 @@ class FakeApplicationDatabase {
       return { rows: business ? [{ ...business }] : [], rowCount: business ? 1 : 0 };
     }
     if (normalized.startsWith('select s.business_id as "businessid",s.plan_id as "planid"')) {
+      const planId = state.subscription?.plan_id || 'free';
       return {
         rows: [{
-          businessId: values[0], planId: 'basic', status: state.subscription?.status || 'suspended',
-          planName: 'Basic', price: 5, currency: 'USD', billing_interval: 'month',
-          limits: { branches: 1, products: 500, seats: 2 },
+          businessId: values[0], planId, status: state.subscription?.status || 'active',
+          planName: planId === 'free' ? 'Free' : 'Basic',
+          price: state.subscription?.price ?? 0, currency: 'USD', billing_interval: 'month',
+          limits: { branches: 1, products: planId === 'free' ? 100 : 500, seats: 2 },
           features: ['orders', 'products', 'inventory', 'customers', 'payments', 'reports', 'branches', 'settings'],
         }],
         rowCount: 1,
@@ -170,14 +182,16 @@ class FakeApplicationDatabase {
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('insert into business_subscriptions')) {
-      state.subscription = { plan_id: 'basic', status: 'suspended', assignment_source: 'signup', price: 5 };
+      state.subscription = { plan_id: 'free', status: 'active', assignment_source: 'signup', price: 0 };
       return { rows: [], rowCount: 1 };
     }
     if (normalized.startsWith('update business_subscriptions')) {
-      state.subscription.plan_id = values[0];
+      const freeTier = normalized.includes("set plan_id='free'");
+      state.subscription.plan_id = freeTier ? 'free' : values[0];
       state.subscription.status = 'active';
-      state.subscription.assignment_source = 'paid';
-      return { rows: [], rowCount: 1 };
+      state.subscription.assignment_source = freeTier ? 'free' : 'paid';
+      state.subscription.price = freeTier ? 0 : values[0] === 'pro' ? 10 : 20;
+      return { rows: [{ business_id: values[0] }], rowCount: 1 };
     }
     if (normalized.startsWith('insert into branches')) {
       const [id, businessId] = values;
@@ -232,6 +246,7 @@ class FakeApplicationDatabase {
     if (normalized.startsWith('insert into audit_logs')) {
       const action = normalized.includes("'subscription.paid'") ? 'subscription.paid'
         : normalized.includes("'subscription.checkout.created'") ? 'subscription.checkout.created'
+          : normalized.includes("'subscription.free_tier.activated'") ? 'subscription.free_tier.activated'
           : 'business.updated';
       const [id, businessId, actorId, details] = values.length === 3
         ? [values[0], values[1], null, values[2]]
@@ -293,7 +308,7 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     assert.equal(database.state.staff.size, 1);
     assert.equal(database.state.bachs.size, 1, 'signup atomically queues one connected-account provision');
     assert.deepEqual(database.state.subscription, {
-      plan_id: 'basic', status: 'suspended', assignment_source: 'signup', price: 5,
+      plan_id: 'free', status: 'active', assignment_source: 'signup', price: 0,
     });
     const bachsAccount = [...database.state.bachs.values()][0];
     assert.equal(bachsAccount.status, 'pending');
@@ -318,23 +333,23 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     const authorization = { Authorization: `Bearer ${login.body.token}` };
     const subscription = await jsonRequest(baseUrl, '/api/business/subscription', { headers: authorization });
     assert.equal(subscription.response.status, 200);
-    assert.equal(subscription.body.planId, 'basic');
-    assert.equal(subscription.body.status, 'suspended');
+    assert.equal(subscription.body.planId, 'free');
+    assert.equal(subscription.body.status, 'active');
+    const freeSelection = await jsonRequest(baseUrl, '/api/business/subscription/free-tier', {
+      method: 'POST', headers: authorization, body: JSON.stringify({}),
+    });
+    assert.equal(freeSelection.response.status, 200, JSON.stringify(freeSelection.body));
+    assert.equal(freeSelection.body.planId, 'free');
     const offlineSync = await jsonRequest(baseUrl, '/api/offline/sync', {
       method: 'POST',
       headers: authorization,
       body: JSON.stringify({}),
     });
     assert.equal(offlineSync.response.status, 403);
-    assert.equal(offlineSync.body.code, 'SUBSCRIPTION_REQUIRED');
+    assert.equal(offlineSync.body.code, 'FEATURE_DISABLED');
 
     const blockedBusinessProfile = await jsonRequest(baseUrl, '/api/business', { headers: authorization });
-    assert.equal(blockedBusinessProfile.response.status, 403);
-    assert.equal(blockedBusinessProfile.body.code, 'SUBSCRIPTION_REQUIRED');
-    const blockedDashboard = await jsonRequest(baseUrl, '/api/dashboard', { headers: authorization });
-    assert.equal(blockedDashboard.response.status, 403);
-    assert.equal(blockedDashboard.body.code, 'SUBSCRIPTION_REQUIRED');
-    database.state.subscription.status = 'active';
+    assert.equal(blockedBusinessProfile.response.status, 200);
 
     const planRestrictedOfflineSync = await jsonRequest(baseUrl, '/api/offline/sync', {
       method: 'POST', headers: authorization, body: JSON.stringify({}),
@@ -369,7 +384,10 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
     });
     assert.equal(update.response.status, 200);
     assert.equal(update.body.name, 'Renamed Shop');
-    assert.deepEqual(database.state.audit[0].details, { fields: ['name', 'timezone'] });
+    assert.deepEqual(
+      database.state.audit.find((entry) => entry.action === 'business.updated').details,
+      { fields: ['name', 'timezone'] },
+    );
 
     const invalidTimezone = await jsonRequest(baseUrl, '/api/business', {
       method: 'PATCH',
@@ -377,7 +395,7 @@ test('PostgreSQL auth/business vertical slice registers, authenticates, and upda
       body: JSON.stringify({ timezone: 'Not/A_Timezone' }),
     });
     assert.equal(invalidTimezone.response.status, 400);
-    assert.equal(database.state.audit.length, 1);
+    assert.equal(database.state.audit.filter((entry) => entry.action === 'business.updated').length, 1);
     database.state.users.get(registration.body.user.id).role = 'Manager';
     const nonOwnerBachsStatus = await jsonRequest(baseUrl, '/api/bachs/account', { headers: authorization });
     assert.equal(nonOwnerBachsStatus.response.status, 403);
@@ -536,8 +554,13 @@ test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlemen
       assert.equal(providerCalls[0].url.pathname, '/v1/checkout-sessions');
       assert.equal(providerCalls[0].headers['X-Account-Id'], undefined, 'subscription checkout uses the platform account');
       assert.equal(providerCalls[0].body.pricing.amount, '10.00');
-      assert.equal(database.state.subscription.status, 'suspended');
+      assert.equal(database.state.subscription.plan_id, 'free');
+      assert.equal(database.state.subscription.status, 'active');
       assert.equal(database.state.purchases.get(checkout.body.purchaseId).status, 'pending');
+      const freeDuringPendingCheckout = await jsonRequest(baseUrl, '/api/business/subscription/free-tier', {
+        method: 'POST', headers: authorization, body: JSON.stringify({}),
+      });
+      assert.equal(freeDuringPendingCheckout.response.status, 409);
       const repeatedCheckout = await jsonRequest(baseUrl, '/api/business/subscription/checkout', {
         method: 'POST',
         headers: authorization,
@@ -561,7 +584,8 @@ test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlemen
         data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '9.99', currency: 'USD' },
       });
       assert.equal(wrongPayment.response.status, 409, JSON.stringify(wrongPayment.body));
-      assert.equal(database.state.subscription.status, 'suspended');
+      assert.equal(database.state.subscription.plan_id, 'free');
+      assert.equal(database.state.subscription.status, 'active');
       const wrongAccount = await signedRequest(baseUrl, {
         id: 'evt_wrong_platform',
         type: 'collection.succeeded',
@@ -570,7 +594,8 @@ test('PostgreSQL signup can purchase a plan and onboard Bachs without entitlemen
         data: { checkout_id: 'chk_synthetic_plan', status: 'SUCCEEDED', amount: '10.00', currency: 'USD' },
       });
       assert.equal(wrongAccount.response.status, 409);
-      assert.equal(database.state.subscription.status, 'suspended');
+      assert.equal(database.state.subscription.plan_id, 'free');
+      assert.equal(database.state.subscription.status, 'active');
       const paid = await signedRequest(baseUrl, {
         id: 'evt_paid_plan',
         type: 'collection.succeeded',

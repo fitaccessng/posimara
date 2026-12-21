@@ -9,6 +9,9 @@ const ANNUAL_DISCOUNT_RATE = 0.2;
 
 function getTierPricing(plan, billingCycle) {
   const monthlyPrice = Number(plan.price) || 0;
+  if (monthlyPrice === 0) {
+    return { displayPrice: 0, billingNote: 'Free forever', savingsLabel: null };
+  }
   if (billingCycle === 'annual') {
     const annualTotal =
       typeof plan.annualPrice === 'number'
@@ -346,6 +349,15 @@ export function SubscriptionPage() {
     setPayingPlan(plan.id);
     setError('');
     try {
+      if (plan.price === 0) {
+        await apiRequest('/api/business/subscription/free-tier', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        const latestSubscription = await apiRequest('/api/business/subscription');
+        setSubscription(latestSubscription);
+        return;
+      }
       const result = await apiRequest('/api/business/subscription/checkout', {
         method: 'POST',
         body: JSON.stringify({ planId: plan.id, billingCycle }),
@@ -485,6 +497,7 @@ export function SubscriptionPage() {
           {plans.map((plan) => {
             const active = plan.id === subscription?.planId;
             const featured = plan.id === featuredPlanId && !active;
+            const requiresCheckout = plan.price > 0;
             const { displayPrice, billingNote, savingsLabel } = getTierPricing(plan, billingCycle);
             const isStartingCheckout = payingPlan === plan.id;
 
@@ -514,7 +527,7 @@ export function SubscriptionPage() {
 
                   <div className="pricing-price-block">
                     <span className="pricing-amount">${displayPrice}</span>
-                    <span className="pricing-period">/ month</span>
+                    <span className="pricing-period">{plan.price === 0 ? '' : '/ month'}</span>
                   </div>
                   <p className="pricing-billing-note">{billingNote}</p>
 
@@ -547,11 +560,13 @@ export function SubscriptionPage() {
                     type="button"
                     className="pricing-btn-green"
                     onClick={() => payForPlan(plan)}
-                    disabled={Boolean(payingPlan) || checkoutReadinessLoading || checkoutReadiness?.available !== true}
+                    disabled={Boolean(payingPlan) || (requiresCheckout && (checkoutReadinessLoading || checkoutReadiness?.available !== true))}
                   >
                     {isStartingCheckout
-                      ? 'Starting checkout…'
-                      : checkoutReadinessLoading
+                      ? requiresCheckout ? 'Starting checkout…' : 'Activating Free…'
+                      : !requiresCheckout
+                        ? 'Choose Free plan'
+                        : checkoutReadinessLoading
                         ? 'Checking payment setup…'
                         : checkoutReadiness?.available
                           ? `Choose ${plan.name} · $${displayPrice}/mo`

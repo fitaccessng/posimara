@@ -11,7 +11,7 @@ async function resolvePostgresEntitlement(database, businessId, feature) {
   );
   const subscription = result.rows[0];
   if (!subscription || subscription.status !== 'active'
-    || !Number.isFinite(Number(subscription.price)) || Number(subscription.price) <= 0) {
+    || !Number.isFinite(Number(subscription.price))) {
     return { enabled: false, source: 'subscription' };
   }
   const features = subscription.features_json;
@@ -28,7 +28,7 @@ function requirePostgresFeature(database, feature) {
       if (!entitlement.enabled) {
         return res.status(403).json({
           message: entitlement.source === 'subscription'
-            ? 'An active paid plan is required to use business features.'
+            ? 'An active plan is required to use business features.'
             : `This feature requires a plan that includes ${feature}.`,
           code: entitlement.source === 'subscription' ? 'SUBSCRIPTION_REQUIRED' : 'FEATURE_DISABLED',
           feature,

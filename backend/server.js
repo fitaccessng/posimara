@@ -2752,6 +2752,31 @@ function runMigrations() {
     `);
     db.exec('INSERT INTO schema_migrations (version) VALUES (33)');
   })();
+  if (!isApplied(34)) db.transaction(() => {
+    const freePlan = PLAN_CATALOG.find((plan) => plan.id === 'free');
+    db.prepare(`
+      INSERT INTO plan_catalog (id,name,price,currency,billing_interval,limits_json,features_json)
+      VALUES (@id,@name,@price,@currency,@interval,@limits,@features)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name,price=excluded.price,
+        currency=excluded.currency,billing_interval=excluded.billing_interval,
+        limits_json=excluded.limits_json,features_json=excluded.features_json,
+        updated_at=CURRENT_TIMESTAMP
+    `).run({
+      ...freePlan,
+      limits: JSON.stringify(freePlan.limits),
+      features: JSON.stringify(freePlan.features),
+    });
+    db.prepare(`
+      UPDATE business_subscriptions
+      SET plan_id='free',status='active',updated_at=CURRENT_TIMESTAMP
+      WHERE assignment_source='signup' AND plan_id='basic'
+        AND NOT EXISTS (
+          SELECT 1 FROM subscription_purchases p
+          WHERE p.business_id=business_subscriptions.business_id AND p.status IN ('pending','paid')
+        )
+    `).run();
+    db.exec('INSERT INTO schema_migrations (version) VALUES (34)');
+  })();
 }
 
 function listProducts(businessId, search = '') {
@@ -3202,8 +3227,8 @@ app.post('/api/auth/register', authRateLimit, (req, res) => {
       .run(businessId, businessName, email, '', 'NGN', 'Africa/Lagos');
     db.prepare(
       `INSERT INTO business_subscriptions (business_id,plan_id,status,assignment_source)
-       VALUES (?,?,'suspended','signup')`
-    ).run(businessId, 'basic');
+       VALUES (?,?,'active','signup')`
+     ).run(businessId, 'free');
     db.prepare('INSERT INTO branches (id, business_id, name, address) VALUES (?, ?, ?, ?)')
       .run(branchId, businessId, 'Main Branch', 'Head Office');
     const passwordHash = bcrypt.hashSync(password, 10);
@@ -8118,6 +8143,52 @@ app.get('/api/business', authRequired, requirePermission('settings.manage'), (re
   return res.json({ ...profile, logoDataUrl: logoDataUrl || null });
 });
 
+app.post('/api/business/subscription/free-tier', authRequired, (req, res) => {
+  if (req.user.role !== 'Owner') {
+    return res.status(403).json({ code: 'OWNER_REQUIRED', message: 'Only the business owner can change the workspace plan.' });
+  }
+  const businessId = fromBusiness(req);
+  const changed = db.transaction(() => {
+    const now = Math.floor(Date.now() / 1000);
+    db.prepare(`
+      UPDATE subscription_purchases SET status='expired',updated_at=CURRENT_TIMESTAMP
+      WHERE business_id=? AND status='pending' AND checkout_expires_at IS NOT NULL
+        AND checkout_expires_at<=?
+    `).run(businessId, now);
+    const pending = db.prepare(
+      "SELECT id FROM subscription_purchases WHERE business_id=? AND status='pending' LIMIT 1"
+    ).get(businessId);
+    if (pending) return { pending: true };
+    const subscription = db.prepare(
+      'SELECT plan_id,status FROM business_subscriptions WHERE business_id=?'
+    ).get(businessId);
+    if (!subscription) return { missing: true };
+    if (subscription.plan_id === 'free' && subscription.status === 'active') return { changed: false };
+    db.prepare(`
+      UPDATE business_subscriptions
+      SET plan_id='free',status='active',assignment_source='free',assigned_by=NULL,updated_at=CURRENT_TIMESTAMP
+      WHERE business_id=?
+    `).run(businessId);
+    return { changed: true };
+  }).immediate();
+  if (changed.pending) {
+    return res.status(409).json({
+      code: 'SUBSCRIPTION_CHECKOUT_PENDING',
+      message: 'A plan payment is still pending. Complete it or wait for the hosted checkout to expire before switching plans.',
+    });
+  }
+  if (changed.missing) return res.status(404).json({ message: 'Subscription not found.' });
+  if (changed.changed) {
+    recordAudit({
+      businessId,
+      actorId: req.user.id,
+      action: 'subscription.free_tier.activated',
+      details: { planId: 'free' },
+    });
+  }
+  return res.json({ planId: 'free', status: 'active' });
+});
+
 app.post('/api/business/subscription/checkout', authRequired, async (req, res) => {
   if (req.user.role !== 'Owner') {
     return res.status(403).json({ code: 'OWNER_REQUIRED', message: 'Only the business owner can purchase a plan.' });
@@ -8304,11 +8375,11 @@ app.get('/api/business/subscription', authRequired, (req, res) => {
     ).get(businessId);
 
     if (!subscription) {
-      const fallbackPlan = PLAN_CATALOG.find((plan) => plan.id === 'basic') || PLAN_CATALOG[0];
+      const fallbackPlan = PLAN_CATALOG.find((plan) => plan.id === 'free') || PLAN_CATALOG[0];
       return res.json({
         businessId,
-        planId: fallbackPlan?.id || 'basic',
-        status: 'suspended',
+        planId: fallbackPlan?.id || 'free',
+        status: 'active',
         updatedAt: null,
         plan: fallbackPlan ? {
           id: fallbackPlan.id,
