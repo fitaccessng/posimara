@@ -905,6 +905,17 @@ const APPLICATION_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 16,
+    name: 'expire-orphaned-subscription-checkouts',
+    async up(tx) {
+      await tx.query(`
+        UPDATE subscription_purchases
+        SET status='expired',updated_at=CURRENT_TIMESTAMP
+        WHERE status='pending' AND checkout_id IS NULL
+      `);
+    },
+  },
 ];
 
 module.exports = { APPLICATION_MIGRATIONS };

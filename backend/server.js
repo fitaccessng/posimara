@@ -2785,6 +2785,14 @@ function runMigrations() {
     `).run();
     db.exec('INSERT INTO schema_migrations (version) VALUES (35)');
   })();
+  if (!isApplied(36)) db.transaction(() => {
+    db.prepare(`
+      UPDATE subscription_purchases
+      SET status='expired',updated_at=CURRENT_TIMESTAMP
+      WHERE status='pending' AND checkout_id IS NULL
+    `).run();
+    db.exec('INSERT INTO schema_migrations (version) VALUES (36)');
+  })();
 }
 
 function listProducts(businessId, search = '') {

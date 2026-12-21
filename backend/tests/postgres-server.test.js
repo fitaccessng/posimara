@@ -74,7 +74,7 @@ test('PostgreSQL server verifies connectivity and applies the application migrat
     assert.ok(calls.some((sql) => sql.includes('CREATE TABLE business_subscriptions')));
     assert.ok(calls.some((sql) => sql.includes('CREATE TABLE subscription_purchases')));
     assert.ok(calls.some((sql) => sql.includes('PIM_QUOTA:')));
-    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 15);
+    assert.equal(calls.filter((sql) => sql.includes('INSERT INTO schema_migrations')).length, 16);
   } finally {
     await started.close();
   }
