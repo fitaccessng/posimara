@@ -894,6 +894,17 @@ const APPLICATION_MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 15,
+    name: 'activate-legacy-signups-on-free-plan',
+    async up(tx) {
+      await tx.query(`
+        UPDATE business_subscriptions
+        SET plan_id='free',status='active',updated_at=CURRENT_TIMESTAMP
+        WHERE assignment_source='signup' AND plan_id='basic'
+      `);
+    },
+  },
 ];
 
 module.exports = { APPLICATION_MIGRATIONS };

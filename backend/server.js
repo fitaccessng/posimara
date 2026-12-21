@@ -2777,6 +2777,14 @@ function runMigrations() {
     `).run();
     db.exec('INSERT INTO schema_migrations (version) VALUES (34)');
   })();
+  if (!isApplied(35)) db.transaction(() => {
+    db.prepare(`
+      UPDATE business_subscriptions
+      SET plan_id='free',status='active',updated_at=CURRENT_TIMESTAMP
+      WHERE assignment_source='signup' AND plan_id='basic'
+    `).run();
+    db.exec('INSERT INTO schema_migrations (version) VALUES (35)');
+  })();
 }
 
 function listProducts(businessId, search = '') {
